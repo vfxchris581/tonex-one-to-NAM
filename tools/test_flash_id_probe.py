@@ -35,7 +35,7 @@ def test_write_allow_list():
     assert f.write_allowed(f.CCM_CCGR6) and f.write_allowed(f.FLEXSPI + f.LUT)
     for bad in (0x400F8000, 0x401F4000, 0x400D8010, 0x20200000, 0x60000000,
                 f.FLEXSPI + f.TFDR, f.FLEXSPI + 0x400, f.IOMUXC_MUX_SD_B1 + 4 * 4,
-                f.IOMUXC_MUX_SD_B1 + 4 * 12, 0x401F84A4):
+                f.IOMUXC_MUX_SD_B1 + 4 * 12, 0x401F84A4, f.CCM_CSCMR1 + 4):
         assert not f.write_allowed(bad), hex(bad)
 
 
@@ -55,6 +55,9 @@ def test_full_run_in_simulator():
         assert fw["vector_table_plausible_plaintext"] and not fw["looks_encrypted"]
         assert all(rep["checks"].values())
         assert rep["flash_writes"] == 0
+        assert rep["preflight"]["iomuxc_clock_on"] is False
+        assert any(w["why"] == "IOMUXC clock gate on" for w in rep["register_writes"])
+        assert set(rep["preflight"]["pins_before"]) == set(f.FLEXSPI_PINS.values())
         assert all(f.write_allowed(int(w["addr"], 16)) for w in rep["register_writes"])
         assert os.path.getsize(os.path.join(home, "tonex-flash-head.bin")) == 16 << 10
 

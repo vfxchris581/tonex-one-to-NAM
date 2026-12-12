@@ -38,12 +38,11 @@ import time
 # ----------------------------------------------------------------- addresses
 SRC_SBMR2 = 0x400F801C
 CCM_CSCMR1 = 0x400FC01C
-CCM_CCGR6 = 0x400FC080
+CCM_CCGR4 = 0x400FC078   # CG1 [3:2] = IOMUXC clock gate
+CCM_CCGR6 = 0x400FC080   # CG5 [11:10] = FlexSPI clock gate
 CCM_ANALOG_PLL_USB1 = 0x400D8010
 IOMUXC_MUX_SD_B1 = 0x401F81D4   # + 4*n
 IOMUXC_PAD_SD_B1 = 0x401F83C4   # + 4*n
-IOMUXC_FLEXSPIA_DAISY = [0x401F84A4, 0x401F84A8, 0x401F84AC, 0x401F84B0,
-                         0x401F84B4, 0x401F84C8]  # informational reads only
 FLEXSPI = 0x402A8000
 MCR0, MCR2, AHBCR = 0x00, 0x08, 0x0C
 INTR, LUTKEY, LUTCR = 0x14, 0x18, 0x1C
@@ -97,7 +96,7 @@ def verify_lut_read_only():
 
 # ----------------------------------------------------------------- write allow-list
 def write_allowed(addr):
-    if addr in (CCM_CSCMR1, CCM_CCGR6):
+    if addr in (CCM_CSCMR1, CCM_CCGR4, CCM_CCGR6):
         return True
     for n in FLEXSPI_PINS:
         if addr in (IOMUXC_MUX_SD_B1 + 4 * n, IOMUXC_PAD_SD_B1 + 4 * n):
@@ -161,7 +160,7 @@ class SimDev:
 
     def __init__(self):
         self.r = {SRC_SBMR2: 0x01000001, CCM_ANALOG_PLL_USB1: 0x80003040,
-                  CCM_CSCMR1: 0x04900000, CCM_CCGR6: 0xFFFFF3FF,
+                  CCM_CSCMR1: 0x04900000, CCM_CCGR6: 0xFFFFF3FF, CCM_CCGR4: 0xFFFFFFF3,
                   FLEXSPI + MCR0: 0xFFFF80C2, FLEXSPI + DLLACR: 0x100, FLEXSPI + STS0: 0x3}
         flash = bytearray(b"\xff" * (64 << 10))
         flash[0:4] = b"FCFB"
@@ -186,7 +185,14 @@ class SimDev:
         self.fifo = b""
         self.writes = 0
 
+    def _gate_check(self, addr):
+        if 0x401F8000 <= addr < 0x401FC000 and not (self.r[CCM_CCGR4] >> 2) & 3:
+            raise IOError("SDP: Connection issue -> Timeout Error (IOMUXC unclocked)")
+        if FLEXSPI <= addr < FLEXSPI + 0x400 and not (self.r[CCM_CCGR6] >> 10) & 3:
+            raise IOError("SDP: Connection issue -> Timeout Error (FlexSPI unclocked)")
+
     def rbytes(self, addr, n):
+        self._gate_check(addr)
         out = b""
         for a in range(addr, addr + n, 4):
             if FLEXSPI + RFDR <= a < FLEXSPI + RFDR + 0x80:
@@ -198,6 +204,7 @@ class SimDev:
         return out[:n]
 
     def w32(self, addr, val):
+        self._gate_check(addr)
         self.writes += 1
         o = addr - FLEXSPI
         if o == MCR0:
@@ -276,13 +283,11 @@ class Probe:
         if (sbmr2 >> 24) & 3 != 1:
             raise SystemExit("Chip is not in serial-downloader mode (SBMR2=0x%08x)." % sbmr2)
         pll = self.r32(CCM_ANALOG_PLL_USB1)
+        g4, g6 = self.r32(CCM_CCGR4), self.r32(CCM_CCGR6)
         info = {"sbmr2": "0x%08x" % sbmr2, "pll_usb1": "0x%08x" % pll,
                 "pll_usb1_locked": bool(pll >> 31), "pll_usb1_bypass": bool((pll >> 16) & 1),
-                "flexspia_daisy_regs": ["0x%08x" % self.r32(a) for a in IOMUXC_FLEXSPIA_DAISY],
-                "pins_before": {}}
-        for n, name in FLEXSPI_PINS.items():
-            info["pins_before"][name] = {"mux": "0x%08x" % self.r32(IOMUXC_MUX_SD_B1 + 4 * n),
-                                         "pad": "0x%08x" % self.r32(IOMUXC_PAD_SD_B1 + 4 * n)}
+                "ccgr4": "0x%08x" % g4, "iomuxc_clock_on": bool((g4 >> 2) & 3),
+                "ccgr6": "0x%08x" % g6, "flexspi_clock_on": bool((g6 >> 10) & 3)}
         src_mhz = 24.0 if info["pll_usb1_bypass"] or not info["pll_usb1_locked"] else 480.0
         info["flexspi_root_mhz_est"] = src_mhz / 8
         return info
@@ -296,6 +301,15 @@ class Probe:
         c = (c & ~((7 << 23) | (3 << 29))) | (7 << 23) | (1 << 29)
         self.w32(CCM_CSCMR1, c, "FlexSPI root = pll3_sw_clk / 8")
         self.w32(CCM_CCGR6, g | (3 << 10), "FlexSPI clock gate on")
+        # IOMUXC must be clocked before its registers are touched (an unclocked
+        # access hangs the boot ROM's USB link until the pedal is replugged).
+        g4 = self.r32(CCM_CCGR4)
+        if not (g4 >> 2) & 3:
+            self.w32(CCM_CCGR4, g4 | (3 << 2), "IOMUXC clock gate on")
+        self.pins_before = {}
+        for n, name in FLEXSPI_PINS.items():
+            self.pins_before[name] = {"mux": "0x%08x" % self.r32(IOMUXC_MUX_SD_B1 + 4 * n),
+                                      "pad": "0x%08x" % self.r32(IOMUXC_PAD_SD_B1 + 4 * n)}
         # Pins: the ROM's own FlexSPI boot pins.
         for n, name in FLEXSPI_PINS.items():
             mux = 0x11 if name == "DQS" else 0x01   # ALT1, SION on DQS for loopback
@@ -457,6 +471,7 @@ def main():
         report["preflight"] = p.preflight()
         print("2/5 Setting up the flash controller (read commands only) ...")
         p.setup()
+        report["preflight"]["pins_before"] = p.pins_before
         print("3/5 Reading flash ID, SFDP and status registers (twice) ...")
         j1, j2 = p.ip_read(SEQ_JEDEC, 0, 3), p.ip_read(SEQ_JEDEC, 0, 3)
         if j1 != j2 or j1 in (b"\x00\x00\x00", b"\xff\xff\xff"):
@@ -476,6 +491,7 @@ def main():
     except (IOError, OSError) as e:
         report["error"] = str(e)
         print("ERROR:", e)
+        print("The chip stopped answering. Nothing was written to flash. Unplug the pedal to reset it.")
         return finish(report, p, None, 1)
     finally:
         dev.close()
