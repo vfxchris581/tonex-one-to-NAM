@@ -1,0 +1,17 @@
+{
+  "id": "tonex-one-plus",
+  "name": "IK Multimedia TONEX ONE+",
+  "support_level": "read-only",
+  "verified_on_hardware": false,
+  "firmware_install_allowed": false,
+  "reason": "MCU, memory, Bluetooth chip and recovery path not yet identified. See docs/01-hardware-research.md, Phase 0b.",
+  "known_features": ["bluetooth_editing", "bluetooth_audio_streaming", "trs_midi_in", "trs_midi_out", "usb_midi", "usb_audio_2x2_24bit_44k1"],
+  "mcu": null,
+  "memory": null,
+  "flash": null,
+  "codec": null,
+  "bluetooth": null,
+  "recovery": null,
+  "forbidden": ["write_efuses", "any_flash_write"],
+  "sources": ["https://ikmultimedia.com/products/tonexoneplus"]
+}

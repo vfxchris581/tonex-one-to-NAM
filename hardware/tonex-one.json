@@ -1,0 +1,28 @@
+{
+  "id": "tonex-one",
+  "name": "IK Multimedia TONEX ONE",
+  "support_level": "firmware-research",
+  "verified_on_hardware": false,
+  "mcu": { "part": "NXP i.MX RT1061", "core": "Cortex-M7", "clock_hz": 600000000, "fpu": "fpv5-d16" },
+  "memory": {
+    "itcm_bytes": 131072,
+    "dtcm_bytes": 393216,
+    "sdram": { "bus": "SEMC CS0", "window_bytes": 16777216, "chip_size_bytes": null }
+  },
+  "flash": { "part": "Winbond W25Q128JV-IM", "jedec_id": "EF7018", "size_bytes": 16777216, "bus": "FlexSPI QSPI" },
+  "codec": { "part": "AKM AK4619VN", "control": "LPI2C2", "audio": "SAI1 I2S", "mclk_hz": 12288000 },
+  "audio": { "sample_rate": 48000, "bits": 24, "channels": 2, "block_frames": 48 },
+  "controls": ["bass", "mid", "treble", "volume", "stomp", "alt"],
+  "leds": 4,
+  "recovery": {
+    "method": "NXP mask-ROM Serial Download Protocol",
+    "usb_vid_pid": "1fc9:0135",
+    "entry": "hold stomp switch while connecting USB"
+  },
+  "dsp_budget": { "cycles_per_sample": 12500, "nam_a2lite_cycles_est": 4059, "nam_a2full_fits": false },
+  "forbidden": ["write_efuses", "change_boot_config_fuses"],
+  "sources": [
+    "https://github.com/askitcommv-bit/openrig-tonex-one (tonex-one/nam-a2/fw)",
+    "https://github.com/tone-3000/embedded (engines/cortex-m7/README.md)"
+  ]
+}
