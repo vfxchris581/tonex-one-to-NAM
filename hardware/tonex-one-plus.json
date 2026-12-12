@@ -4,7 +4,7 @@
   "support_level": "research (flash identified, read-only access proven)",
   "verified_on_hardware": false,
   "firmware_install_allowed": false,
-  "reason": "Stock backup taken; awaiting independent verify pass. No flash writes until verify passes and the restore tool is tested.",
+  "reason": "Stock backup taken and independently verified. Next gate: restore tool (first flash writes) tested on this unit. No flash writes until then.",
   "known_features": [
     "bluetooth_editing",
     "bluetooth_audio_streaming",
@@ -123,7 +123,7 @@
     "sha256": "b9127bfb42cd7018bbb4caf56b04f17bb8b2cc69d7243bae798ff027460cbacd",
     "windows": "128/128 ok, on-chip double read, CRC after transfer",
     "duration_min": "~22",
-    "verify": "pending",
+    "verify": "VERIFIED 2026-12-12: independent re-read, 128/128 windows match the saved file (sha256 b9127bfb...)",
     "stored": "owner's Mac only (not in this repo)"
   }
 }
