@@ -4,7 +4,7 @@
   "support_level": "research (flash identified, read-only access proven)",
   "verified_on_hardware": false,
   "firmware_install_allowed": false,
-  "reason": "Flash identified and readable. Next gate: full 16 MB double-read SHA-256 verified backup, then restore test. No flash writes until both pass.",
+  "reason": "Stock backup taken; awaiting independent verify pass. No flash writes until verify passes and the restore tool is tested.",
   "known_features": [
     "bluetooth_editing",
     "bluetooth_audio_streaming",
@@ -116,5 +116,14 @@
     "tool": "tools/flash_id_ram.py v2, probe sha256 691e01cc...",
     "all_double_reads_equal": true,
     "flash_writes": 0
+  },
+  "stock_backup_2026_12_12": {
+    "tool": "tools/tonex_flash.py backup 1.0 (probe 9adb8223...)",
+    "size": 16777216,
+    "sha256": "b9127bfb42cd7018bbb4caf56b04f17bb8b2cc69d7243bae798ff027460cbacd",
+    "windows": "128/128 ok, on-chip double read, CRC after transfer",
+    "duration_min": "~22",
+    "verify": "pending",
+    "stored": "owner's Mac only (not in this repo)"
   }
 }
