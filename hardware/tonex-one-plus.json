@@ -1,10 +1,10 @@
 {
   "id": "tonex-one-plus",
   "name": "IK Multimedia TONEX ONE+",
-  "support_level": "read-only",
+  "support_level": "research",
   "verified_on_hardware": false,
   "firmware_install_allowed": false,
-  "reason": "MCU, memory, Bluetooth chip and recovery path not yet identified. See docs/01-hardware-research.md, Phase 0b.",
+  "reason": "MCU family and mask-ROM recovery confirmed on owner's unit. Exact part, flash, RAM, codec, Bluetooth chip and secure-boot (HAB) state still unknown; no flash writes until known.",
   "known_features": [
     "bluetooth_editing",
     "bluetooth_audio_streaming",
@@ -13,12 +13,24 @@
     "usb_midi",
     "usb_audio_2x2_24bit_44k1"
   ],
-  "mcu": null,
+  "mcu": {
+    "family": "NXP i.MX RT106x (boot ROM PID 0x0135, same as TONEX ONE)",
+    "part": null,
+    "confirmed_by": "USB recovery-mode identity on owner's unit"
+  },
   "memory": null,
   "flash": null,
   "codec": null,
   "bluetooth": null,
-  "recovery": null,
+  "recovery": {
+    "method": "NXP mask-ROM Serial Download Protocol",
+    "usb_vid_pid": "1fc9:0135",
+    "usb_product": "SE Blank RT Family",
+    "bcd_device": "0x0101",
+    "entry": "hold stomp switch while connecting USB",
+    "verified_on_hardware": true,
+    "observed": "2026-12-12, owner's unit"
+  },
   "forbidden": [
     "write_efuses",
     "any_flash_write"
@@ -35,5 +47,9 @@
     "product": "TONEX ONE+",
     "speed": "USB 2.0 High Speed (480 Mb/s)",
     "observed": "2026-12-12, owner's unit, macOS System Information"
+  },
+  "secure_boot": {
+    "hab_state": null,
+    "note": "Must read HAB status (read-only) before any RAM boot attempt; if HAB is closed only IK-signed images will run."
   }
 }

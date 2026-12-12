@@ -1,7 +1,7 @@
 # 01 — Hardware research: TONEX ONE and TONEX ONE+
 
 Status: **TONEX ONE: identified from public open-source firmware source. Not yet confirmed on our own unit.**
-**TONEX ONE+: not identified. No custom firmware work until it is.**
+**TONEX ONE+: processor family and recovery mode confirmed on the owner's unit (2026-12-12). Exact chip, memory and secure-boot state still unknown. No flash writes until known.**
 
 Every fact below has a source and a confidence level. "Verified" means confirmed
 on a real pedal by this project. Nothing is verified yet.
@@ -42,10 +42,12 @@ cannot play TONEX tone models; it plays NAM. Restoring the stock firmware
 | Item | Finding | Source | Confidence |
 |---|---|---|---|
 | Added hardware vs ONE | Bluetooth (editing + audio streaming), TRS MIDI in/out | IK product page, manual | High |
-| MCU / DSP | **Unknown** | — | — |
+| MCU / DSP | **NXP i.MX RT106x family** (exact part unknown) | Owner's unit: recovery mode enumerates as NXP `1fc9:0135` "SE Blank RT Family" | High |
+| Stock USB identity | IK Multimedia `1963:00eb`, bcdDevice 0x0103, USB 2.0 HS | Owner's unit | High |
 | Bluetooth chip | **Unknown** | — | — |
 | Flash / RAM | **Unknown** | — | — |
-| Bootloader / recovery | **Unknown** | — | — |
+| Bootloader / recovery | **NXP mask-ROM SDP**, `1fc9:0135`, entered by holding the stomp switch at USB plug-in — **same as TONEX ONE** | Owner's unit | High (verified) |
+| Secure boot (HAB) | **Unknown — next check** | — | — |
 | Custom firmware exists | **No** — OpenRig targets the ONE only | OpenRig repo | High |
 
 The ONE+ may reuse the RT1061 with a Bluetooth companion chip, but that is a
