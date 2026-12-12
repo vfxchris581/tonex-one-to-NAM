@@ -1,7 +1,7 @@
 # 01 — Hardware research: TONEX ONE and TONEX ONE+
 
 Status: **TONEX ONE: identified from public open-source firmware source. Not yet confirmed on our own unit.**
-**TONEX ONE+: processor family and recovery mode confirmed on the owner's unit (2026-12-12). Exact chip, memory and secure-boot state still unknown. No flash writes until known.**
+**TONEX ONE+: processor family and recovery mode confirmed on the owner's unit (2026-12-12). Secure boot (HAB) confirmed open. Exact chip, flash, RAM, codec and Bluetooth chip still unknown. No flash writes until known.**
 
 Every fact below has a source and a confidence level. "Verified" means confirmed
 on a real pedal by this project. Nothing is verified yet.
@@ -47,7 +47,7 @@ cannot play TONEX tone models; it plays NAM. Restoring the stock firmware
 | Bluetooth chip | **Unknown** | — | — |
 | Flash / RAM | **Unknown** | — | — |
 | Bootloader / recovery | **NXP mask-ROM SDP**, `1fc9:0135`, entered by holding the stomp switch at USB plug-in — **same as TONEX ONE** | Owner's unit | High (verified) |
-| Secure boot (HAB) | **Unknown — next check** | — | — |
+| Secure boot (HAB) | **Open / disabled** (SDP error-status `0x56787856`) — unsigned firmware can run | Owner's unit, NXP `spsdk sdphost error-status` (read-only) | High (verified) |
 | Custom firmware exists | **No** — OpenRig targets the ONE only | OpenRig repo | High |
 
 The ONE+ may reuse the RT1061 with a Bluetooth companion chip, but that is a

@@ -4,7 +4,7 @@
   "support_level": "research",
   "verified_on_hardware": false,
   "firmware_install_allowed": false,
-  "reason": "MCU family and mask-ROM recovery confirmed on owner's unit. Exact part, flash, RAM, codec, Bluetooth chip and secure-boot (HAB) state still unknown; no flash writes until known.",
+  "reason": "MCU family, mask-ROM recovery and open HAB confirmed on owner's unit. Exact part, flash, RAM, codec and Bluetooth chip still unknown; no flash writes until known.",
   "known_features": [
     "bluetooth_editing",
     "bluetooth_audio_streaming",
@@ -49,7 +49,11 @@
     "observed": "2026-12-12, owner's unit, macOS System Information"
   },
   "secure_boot": {
-    "hab_state": null,
-    "note": "Must read HAB status (read-only) before any RAM boot attempt; if HAB is closed only IK-signed images will run."
+    "hab_state": "open (disabled/unlocked)",
+    "sdp_error_status": "0x56787856",
+    "response_status": "0xf0f0f0f0 (HAB success)",
+    "tool": "NXP spsdk sdphost error-status (read-only)",
+    "observed": "2026-12-12, owner's unit",
+    "note": "Unsigned images can run. A future IK stock update could burn HAB fuses; do not install IK firmware updates on research units."
   }
 }
