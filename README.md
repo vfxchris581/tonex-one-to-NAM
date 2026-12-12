@@ -14,7 +14,7 @@ identified.
 | TONEX ONE hardware | Identified from public open-source firmware: NXP i.MX RT1061 @ 600 MHz, 16 MB QSPI flash, SDRAM, AK4619VN codec, mask-ROM USB recovery. **Not yet confirmed on our own unit.** |
 | TONEX ONE+ hardware | **Unknown.** Read-only until identified. |
 | NAM on the pedal | A2-Lite fits (~32 % CPU, estimate from published M7 benchmarks). A2-Full and classic NAM do not. |
-| NAM feasibility prototype | Written (`prototype/nam-feasibility`). **Not yet run.** |
+| NAM feasibility prototype | **Run: 7/7 A2-Lite captures pass** in the desktop and Cortex-M7 (C path) engines, ESR ≤ 2e-11 vs the reference model (`docs/02`). Cycle count on the real RT1061 still to measure. |
 | Firmware backup / install / restore | Not started. No flash writes exist in this repo. |
 | Desktop app, TONE3000 browser, installers | Not started. |
 

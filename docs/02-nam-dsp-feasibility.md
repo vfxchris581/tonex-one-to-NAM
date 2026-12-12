@@ -56,7 +56,24 @@ and reports error-to-signal ratio, peak error, per-note level deviation
 (dynamics), attack-envelope deviation (transients) and block-size
 independence. It writes WAVs for listening.
 
-**Status: written, not yet run.** See README "Current status".
+### Results (2026-12-12, x86-64 cloud host, GCC, `-O2 -ffast-math`)
+
+All 7 bundled A2-Lite captures (5153, AC10, Ampeg, Deluxe, Dumble, JC, JCM)
+**PASS** in both engines:
+
+| Engine | Worst ESR vs reference | Worst peak error | Dynamics dev. | Attack dev. | 16/48/64-frame blocks |
+|---|---:|---:|---:|---:|---|
+| Desktop SIMD | 1.9e-11 | 1.1e-5 | 0.0000 dB | 0.0000 dB | bit-identical |
+| Cortex-M7 (C kernels) | 1.8e-11 | 9.5e-6 | 0.0000 dB | 0.0000 dB | bit-identical |
+
+An ESR of 1e-11 is roughly 110 dB below the signal: float32 rounding, not an
+audible difference. Both engines reproduce the reference model's harmonics,
+dynamics and transients. Desktop SIMD runs at ~75 ns/sample (~0.4 % of one
+core), so auditioning in the app is cheap.
+
+What this does **not** prove: speed on the pedal. The M7 build here used the
+portable C path on x86; the assembly kernels and the real cycle count need the
+RT1061 (next step below).
 
 ## Next DSP step (needs hardware or an emulator)
 
