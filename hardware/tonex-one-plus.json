@@ -74,5 +74,11 @@
     "ocotp_cfg4_boot_cfg0": "0x00000702",
     "ocotp_cfg5_boot_cfg1": "0x00103018"
   },
-  "boot_device": "FlexSPI serial NOR (QSPI flash), same as TONEX ONE"
+  "boot_device": "FlexSPI serial NOR (QSPI flash), same as TONEX ONE",
+  "boot_fuses": {
+    "bt_fuse_sel": "1 (0x460 bit 4): boot configuration comes from eFuses",
+    "boot_cfg2_flash_type": "0x450[10:8]=111: QSPI, 3-byte read, SECONDARY FlexSPI pin group (per NXP manufacturing example)",
+    "consequence": "Flash is NOT on the default FlexSPI A pins (GPIO_SD_B1_05..11). Firmware must use the secondary group; probe v2 lets the ROM pick it and records which pins.",
+    "evidence": "probe v1 (primary pins) read no JEDEC ID on 2026-12-12; fuse words 0x450=0x00000702, 0x460=0x00103018"
+  }
 }
