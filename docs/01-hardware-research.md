@@ -49,6 +49,8 @@ cannot play TONEX tone models; it plays NAM. Restoring the stock firmware
 | Bootloader / recovery | **NXP mask-ROM SDP**, `1fc9:0135`, entered by holding the stomp switch at USB plug-in — **same as TONEX ONE** | Owner's unit | High (verified) |
 | Boot device | **FlexSPI serial NOR (QSPI flash)**, encrypted-XIP boot option not selected (BOOT_CFG1 = 0x02) | Owner's unit, `tools/rom_probe.py` | High |
 | Silicon ID | USB_ANALOG_DIGPROG = `0x006c0001` (RT10xx family; exact part TBD) | Owner's unit, `tools/rom_probe.py` | Medium |
+| Flash | **Winbond W25Q128JV (JEDEC EF 70 18), 16 MB**, no block protection, QE set; on the **secondary FlexSPI pin group GPIO_AD_B1_09..15** (eFuse-selected) | Owner's unit, `tools/flash_id_ram.py` RAM probe (read-only) | High (verified) |
+| Stock firmware | XIP from QSPI, FCB + IVT present, **unsigned, not encrypted** (plausible vector table, entropy 3.5 bits/byte) | Owner's unit, RAM probe | High (verified) |
 | Secure boot (HAB) | **Open / disabled** (SDP error-status `0x56787856`) — unsigned firmware can run | Owner's unit, NXP `spsdk sdphost error-status` (read-only) | High (verified) |
 | Custom firmware exists | **No** — OpenRig targets the ONE only | OpenRig repo | High |
 

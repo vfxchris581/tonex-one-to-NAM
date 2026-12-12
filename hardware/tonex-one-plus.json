@@ -1,10 +1,10 @@
 {
   "id": "tonex-one-plus",
   "name": "IK Multimedia TONEX ONE+",
-  "support_level": "research",
+  "support_level": "research (flash identified, read-only access proven)",
   "verified_on_hardware": false,
   "firmware_install_allowed": false,
-  "reason": "MCU family, mask-ROM recovery and open HAB confirmed on owner's unit. Exact part, flash, RAM, codec and Bluetooth chip still unknown; no flash writes until known.",
+  "reason": "Flash identified and readable. Next gate: full 16 MB double-read SHA-256 verified backup, then restore test. No flash writes until both pass.",
   "known_features": [
     "bluetooth_editing",
     "bluetooth_audio_streaming",
@@ -19,7 +19,25 @@
     "confirmed_by": "USB recovery-mode identity on owner's unit"
   },
   "memory": null,
-  "flash": null,
+  "flash": {
+    "jedec_id": "EF 70 18",
+    "part": "Winbond W25Q128JV (IM/JM variant, JEDEC type 0x70)",
+    "size_bytes": 16777216,
+    "size_confirmed_by": [
+      "JEDEC",
+      "SFDP"
+    ],
+    "status_regs": {
+      "SR1": "0x00",
+      "SR2": "0x02",
+      "SR3": "0x60"
+    },
+    "block_protect": "none (SR1 BP=0)",
+    "quad_enable": "set (SR2.QE=1)",
+    "bus": "FlexSPI A, SECONDARY pin group",
+    "pins": "GPIO_AD_B1_09..GPIO_AD_B1_15 (routed by the boot ROM from eFuses)",
+    "rom_flexspi_option0": "0xC0000001 (SFDP probe, 30 MHz) - get_config rc=0, init rc=0"
+  },
   "codec": null,
   "bluetooth": null,
   "recovery": {
@@ -80,5 +98,23 @@
     "boot_cfg2_flash_type": "0x450[10:8]=111: QSPI, 3-byte read, SECONDARY FlexSPI pin group (per NXP manufacturing example)",
     "consequence": "Flash is NOT on the default FlexSPI A pins (GPIO_SD_B1_05..11). Firmware must use the secondary group; probe v2 lets the ROM pick it and records which pins.",
     "evidence": "probe v1 (primary pins) read no JEDEC ID on 2026-12-12; fuse words 0x450=0x00000702, 0x460=0x00103018"
+  },
+  "stock_firmware_layout": {
+    "fcb_at_0x0": "FCFB present",
+    "ivt_at_0x1000": true,
+    "hab_signed": false,
+    "image_start": "0x60000000",
+    "boot_data_length": 16777216,
+    "vector_table_0x2000": {
+      "initial_sp": "0x200020e8",
+      "reset": "0x60003001"
+    },
+    "execution": "XIP from QSPI, plaintext (code entropy 3.5 bits/byte, plausible vector table)",
+    "encrypted": false
+  },
+  "probe_run_2026_12_12": {
+    "tool": "tools/flash_id_ram.py v2, probe sha256 691e01cc...",
+    "all_double_reads_equal": true,
+    "flash_writes": 0
   }
 }
