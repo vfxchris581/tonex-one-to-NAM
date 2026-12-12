@@ -41,7 +41,8 @@ MAGIC = 0x52505854
 STATUS = {0: "OK", 1: "still running (did not finish)", 2: "LUT safety check failed",
           3: "FlexSPI reset timeout", 4: "FlexSPI idle timeout", 5: "FlexSPI command error",
           6: "FlexSPI command timeout", 7: "no valid flash ID (stopped before reading data)",
-          8: "LUT readback mismatch", 9: "RX FIFO timeout"}
+          8: "LUT readback mismatch", 9: "RX FIFO timeout",
+          10: "ROM flexspi_nor API not found / implausible", 11: "ROM flexspi_nor get_config/init failed"}
 STAGES = {0: "start", 1: "controller setup", 2: "flash ID", 3: "status registers",
           4: "SFDP", 5: "firmware header", 6: "done"}
 
@@ -148,16 +149,27 @@ def analyse(jedec, sr, sfdp, head):
 
 
 def parse_mailbox(m, nonce):
-    """Validate a mailbox dump (bytes from MBOX). Returns (ok, info, sfdp, head)."""
+    """Validate a v2 mailbox dump (bytes from MBOX). Returns (ok, info, sfdp, head)."""
     info = {"magic_ok": u32(m, 0) == MAGIC, "version": u32(m, 4),
-            "nonce_ok": u32(m, 8) == nonce, "header_crc_ok": u32(m, 0x7C) == zlib.crc32(m[:0x7C]) & 0xFFFFFFFF,
+            "nonce_ok": u32(m, 8) == nonce, "header_crc_ok": u32(m, 0xFC) == zlib.crc32(m[:0xFC]) & 0xFFFFFFFF,
             "status": STATUS.get(u32(m, 0x0C), "code %d" % u32(m, 0x0C)),
             "stage": STAGES.get(u32(m, 0x10), str(u32(m, 0x10))),
             "ccgr4_before": hex(u32(m, 0x68)), "ccgr6_before": hex(u32(m, 0x6C)),
             "cscmr1_before": hex(u32(m, 0x70)), "last_intr": hex(u32(m, 0x74)),
-            "pins_before": {n: {"mux": hex(u32(m, 0x30 + 4 * i)), "pad": hex(u32(m, 0x4C + 4 * i))}
-                            for i, n in enumerate(["DQS", "SS0_B", "SCLK", "DATA0", "DATA1", "DATA2", "DATA3"])}}
-    if not (info["magic_ok"] and info["nonce_ok"] and info["header_crc_ok"]):
+            "rom_tree_version": hex(u32(m, 0x80)), "rom_flexspi_driver_version": hex(u32(m, 0x84)),
+            "rom_option0": hex(u32(m, 0x88)), "rom_get_config_rc": u32(m, 0x8C), "rom_init_rc": u32(m, 0x90),
+            "mcr0_after_rom_init": hex(u32(m, 0x94)), "cfg_readSampleClkSrc": u32(m, 0x98),
+            "cfg_sflashA1Size": u32(m, 0x9C), "cfg_serialClkFreq": u32(m, 0xA0)}
+    j, s_ = u32(m, 0x14), u32(m, 0x18)
+    info["jedec_raw"] = ["0x%06x" % j, "0x%06x" % u32(m, 0x78)]
+    info["jedec"] = [j & 0xFF, (j >> 8) & 0xFF, (j >> 16) & 0xFF]
+    info["sr"] = [s_ & 0xFF, (s_ >> 8) & 0xFF, (s_ >> 16) & 0xFF]
+    if len(m) >= 0x4400 + 4 * 124:
+        names = mux_names()
+        info["pins_routed_by_rom_init"] = {
+            names[i]: {"before": hex(u32(m, 0x4200 + 4 * i)), "after": hex(u32(m, 0x4400 + 4 * i))}
+            for i in range(124) if u32(m, 0x4200 + 4 * i) != u32(m, 0x4400 + 4 * i)}
+    if not (info["magic_ok"] and info["version"] == 2 and info["nonce_ok"] and info["header_crc_ok"]):
         return False, info, None, None
     hl = u32(m, 0x24)
     sfdp, head = m[0x100:0x200], m[0x200:0x200 + hl]
@@ -168,11 +180,15 @@ def parse_mailbox(m, nonce):
         "head_device_passes_equal": u32(m, 0x1C) == u32(m, 0x20),
         "head_crc_matches_transfer": u32(m, 0x1C) == zlib.crc32(head) & 0xFFFFFFFF,
     } if info["status"] == "OK" else {}
-    j = u32(m, 0x14)
-    info["jedec"] = [j & 0xFF, (j >> 8) & 0xFF, (j >> 16) & 0xFF]
-    s = u32(m, 0x18)
-    info["sr"] = [s & 0xFF, (s >> 8) & 0xFF, (s >> 16) & 0xFF]
     return info["status"] == "OK", info, sfdp, head
+
+
+def mux_names():
+    names = ["GPIO_EMC_%02d" % i for i in range(42)]
+    for grp in ("AD_B0", "AD_B1", "B0", "B1"):
+        names += ["GPIO_%s_%02d" % (grp, i) for i in range(16)]
+    names += ["GPIO_SD_B0_%02d" % i for i in range(6)] + ["GPIO_SD_B1_%02d" % i for i in range(12)]
+    return names  # SW_MUX_CTL order from 0x401F8014
 
 
 # --------------------------------------------------------------------- main
@@ -249,7 +265,7 @@ def main():
             if rom.open():
                 hdr = rom.read(MBOX, 0x80)
                 if u32(hdr, 0) == MAGIC and u32(hdr, 8) == nonce:
-                    m = rom.read(MBOX, 0x200 + u32(hdr, 0x24))
+                    m = rom.read(MBOX, 0x4400 + 4 * 124)
                     m2 = rom.read(MBOX, len(m))
                     report["mailbox_read_twice_equal"] = m == m2
                 else:
@@ -268,8 +284,12 @@ def main():
     print("6/6 Checking and analysing the results ...")
     ok, info, sfdp, head = parse_mailbox(m, nonce)
     report["probe"] = {k: v for k, v in info.items() if k not in ("jedec", "sr")}
+    pins = info.get("pins_routed_by_rom_init", {})
+    print("ROM flash setup: option %s, get_config rc=%s, init rc=%s" % (
+        info["rom_option0"], info["rom_get_config_rc"], info["rom_init_rc"]))
+    print("Pins the ROM routed to the flash: %s" % (", ".join(sorted(pins)) or "none"))
     if not ok:
-        print("Probe status: %s (stage: %s)" % (info["status"], info["stage"]))
+        print("Probe status: %s (stage: %s), raw flash ID %s" % (info["status"], info["stage"], info["jedec_raw"]))
         return save(1)
     report["flash"] = analyse(info["jedec"], info["sr"], sfdp, head)
     with open(os.path.join(home, "tonex-flash-head.bin"), "wb") as f:
@@ -290,43 +310,43 @@ def main():
 
 
 # --- BEGIN GENERATED by firmware/probe/build.py (do not edit) ---
-PROBE_IMAGE_SHA256 = "c59ed75dae4c6568452757d7305321331f9e5af1b8acee827ff6bf34f044cab2"
+PROBE_IMAGE_SHA256 = "691e01cca59645ec635020534865abf94b9a8e13b37760d9f7d35b0eb563fca2"
 PROBE_IMAGE_B64 = """
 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
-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
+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
 """
 # --- END GENERATED ---

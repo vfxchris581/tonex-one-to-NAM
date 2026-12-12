@@ -24,6 +24,8 @@ def test_probe_in_simulator_end_to_end():
     m = sim_mailbox(0xA5A5F00D)
     ok, info, sfdp, head = t.parse_mailbox(m, 0xA5A5F00D)
     assert ok and info["stage"] == "done" and all(info["checks"].values()), info
+    assert info["version"] == 2 and info["rom_option0"] == "0xc0000001" and info["rom_init_rc"] == 0
+    assert set(info["pins_routed_by_rom_init"]) == {"GPIO_SD_B0_%02d" % i for i in range(6)}, info["pins_routed_by_rom_init"]
     rep = t.analyse(info["jedec"], info["sr"], sfdp, head)
     assert rep["jedec_id"] == "EF 40 18" and rep["size_from_jedec_bytes"] == rep["size_from_sfdp_bytes"] == 16 << 20
     fw = rep["firmware_header"]
@@ -35,7 +37,7 @@ def test_probe_in_simulator_end_to_end():
 def test_mailbox_rejects_wrong_nonce_and_tampering():
     m = sim_mailbox(0x11111111)
     assert not t.parse_mailbox(m, 0x22222222)[0]
-    bad = bytearray(m); bad[0x14] ^= 1
+    bad = bytearray(m); bad[0x90] ^= 1
     assert not t.parse_mailbox(bytes(bad), 0x11111111)[0]
     bad = bytearray(m); bad[0x300] ^= 1
     ok, info, _, _ = t.parse_mailbox(bytes(bad), 0x11111111)

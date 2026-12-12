@@ -36,11 +36,11 @@ static void die(const char *m, uint32_t a)
     exit(3);
 }
 
+/* What the PROBE may write (the simulated ROM routine below is not ours and
+ * writes through raw_set): the IOMUXC clock gate and the FlexSPI controller. */
 static int allowed(uint32_t a)
 {
-    if (a == 0x400FC01Cu || a == 0x400FC078u || a == 0x400FC080u) return 1;
-    for (uint32_t n = 5; n <= 11; n++)
-        if (a == 0x401F81D4u + 4 * n || a == 0x401F83C4u + 4 * n) return 1;
+    if (a == 0x400FC078u) return 1;
     if (a >= FS + 0x180u && a < FS + 0x200u) return 0;   /* TX FIFO */
     return a >= FS && a < FS + 0x400u;
 }
@@ -71,6 +71,7 @@ static void run_ip(void)
     uint32_t seq = (ipcr1 >> 16) & 0xF, size = ipcr1 & 0xFFFF;
     uint32_t w0 = *slot(FS + 0x200u + 16 * seq);
     if (((w0 >> 10) & 0x3F) != 1) die("sequence does not start with CMD_SDR", w0);
+    if (*slot(FS + 0x00u) & 0xC0u) die("IP read with ARDFEN/ATDFEN still set", *slot(FS));
     uint8_t op = w0 & 0xFF;
     memset(fifo, 0, sizeof fifo);
     if (size > 64) die("IP read larger than 64 bytes", size);
@@ -103,14 +104,56 @@ void wr32(uint32_t a, uint32_t v)
 
 static void put32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }
 
+/* ---- simulated boot-ROM flexspi_nor driver ------------------------------
+ * Behaves like a real one in the ways that matter for safety: it routes the
+ * SECONDARY pin group, leaves ARDFEN/ATDFEN set and loads write/erase
+ * sequences into the LUT. The probe must cope with all three. */
+typedef struct { uint32_t words[128]; } cfg_t;
+typedef struct { uint32_t option0, option1; } opt_t;
+static void raw_set(uint32_t a, uint32_t v) { *slot(a) = v; }
+static uint32_t ins(uint32_t op, uint32_t x) { return (op << 10) | x; }
+
+static int32_t sim_get_config(uint32_t inst, cfg_t *cfg, opt_t *opt)
+{
+    if (inst != 0 || (opt->option0 >> 28) != 0xC) return 1;
+    if ((opt->option0 >> 8) & 0xF) die("get_config asked to configure quad mode (would write SR)", opt->option0);
+    cfg->words[0] = 0x42464346u;                    /* "FCFB" */
+    cfg->words[3] = 1u;                             /* readSampleClkSrc = DQS loopback */
+    cfg->words[17] = 1u << 16;                      /* serialClkFreq = 30 MHz */
+    cfg->words[20] = 16u << 20;                     /* sflashA1Size */
+    return 0;
+}
+
+static int32_t sim_init(uint32_t inst, cfg_t *cfg)
+{
+    if (inst != 0 || cfg->words[0] != 0x42464346u) return 1;
+    raw_set(0x400FC080u, *slot(0x400FC080u) | (3u << 10));      /* FlexSPI clock on */
+    for (uint32_t n = 0; n < 6; n++) raw_set(0x401F81BCu + 4 * n, 0x01u);  /* "secondary" group */
+    raw_set(FS + 0x00u, 0xFFFF80C0u | (1u << 4));               /* enabled, ARDFEN+ATDFEN set */
+    raw_set(FS + 0xE0u, 3u);
+    /* ROM-style LUT: read, write-enable, erase, program - the probe must remove these */
+    raw_set(FS + 0x200u + 16 * 0, ins(1, 0xEB) | (ins(2, 0x18) << 16));
+    raw_set(FS + 0x200u + 16 * 3, ins(1, 0x06));
+    raw_set(FS + 0x200u + 16 * 5, ins(1, 0x20) | (ins(2, 0x18) << 16));
+    raw_set(FS + 0x200u + 16 * 9, ins(1, 0x02) | (ins(2, 0x18) << 16));
+    raw_set(FS + 0x200u + 16 * 11, ins(1, 0x60));
+    lutcr_locked = 1;
+    return 0;
+}
+
+static struct { uint32_t version; int32_t (*init)(uint32_t, cfg_t *); void *p[7];
+                int32_t (*get_config)(uint32_t, cfg_t *, opt_t *); } g_api =
+    { 0x00010000u, sim_init, {0}, sim_get_config };
+static struct { uint32_t version; const char *c; void *run; const uint32_t *r; const void *drv; } g_tree =
+    { 0x4B010400u, "sim", 0, 0, &g_api };
+const void *sim_rom_tree(void) { return &g_tree; }
+
 int main(int argc, char **argv)
 {
     if (argc < 2) return 2;
     *slot(0x400FC078u) = 0xFFFFFFF3u;   /* IOMUXC gated, like the ONE+ ROM */
     *slot(0x400FC080u) = 0xFFFFF3FFu;   /* FlexSPI gated */
     *slot(0x400FC01Cu) = 0x04900000u;
-    *slot(FS + 0x00u) = 0xFFFF80C2u;
-    *slot(FS + 0xE0u) = 3u;
     memset(flash, 0xFF, sizeof flash);
     memcpy(flash, "FCFB", 4);
     put32(flash + 0x50, 16u << 20);
@@ -130,6 +173,14 @@ int main(int argc, char **argv)
     if (!lut_is_read_only()) { fprintf(stderr, "LUT not read-only\n"); return 4; }
     put32(g_mbox + MBOX_NONCE, argc > 2 ? (uint32_t)strtoul(argv[2], 0, 0) : 0x12345678u);
     probe_main();
+    for (uint32_t i = 0; i < 64; i++) {             /* whole LUT must now be read-only */
+        uint32_t w = *slot(FS + 0x200u + 4 * i);
+        for (int h = 0; h < 2; h++) {
+            uint32_t in = (w >> (16 * h)) & 0xFFFF, op = in >> 10, x = in & 0xFF;
+            if (op == 1 && x != 0x9F && x != 0x5A && x != 0x0B && x != 0x05 && x != 0x35 && x != 0x15)
+                die("LUT still holds non-read command after probe", x);
+        }
+    }
     FILE *f = fopen(argv[1], "wb");
     fwrite(g_mbox, 1, sizeof g_mbox, f);
     fclose(f);

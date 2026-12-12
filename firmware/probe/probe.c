@@ -6,8 +6,12 @@
  *    before it is loaded and read back after it is locked. No write-enable,
  *    program, erase or status-write opcode exists anywhere in this program.
  *  - The TX FIFO is never written; no AHB access to flash is made.
- *  - Only the FlexSPI clock, the IOMUXC clock gate, the seven FlexSPI A pins
- *    the boot ROM itself boots from, and the FlexSPI controller are touched.
+ *  - FlexSPI pins, clock and controller are set up by the boot ROM's own
+ *    flexspi_nor get_config/init (the routine it runs at every power-up; it
+ *    picks the pin group from the eFuses). Its quad-mode setting is left at
+ *    "not configured", so it writes nothing to the flash. Then all 16 LUT
+ *    slots are overwritten with the read-only table / empty and verified.
+ *    The probe itself writes only the IOMUXC clock gate and FlexSPI registers.
  *
  * Results go to a mailbox in OCRAM; then the chip is handed back to the ROM's
  * USB serial downloader so the host can read them.
@@ -15,12 +19,39 @@
 #include <stdint.h>
 #include "hw.h"
 
+/* ---- NXP RT106x ROM API (tree pointer at 0x0020001C) --------------------
+ * Layout as used on real RT106x ROMs by OpenRig (MIT). Only get_config, init,
+ * and the version fields are used here; program/erase are never called. */
+typedef struct { uint32_t words[128]; } rom_nor_cfg_t;          /* flexspi_nor_config_t, 512 B */
+typedef struct { uint32_t option0, option1; } rom_nor_opt_t;
+typedef struct {
+    uint32_t version;
+    int32_t (*init)(uint32_t inst, rom_nor_cfg_t *cfg);
+    void *program, *erase_all, *erase, *read, *clear_cache, *xfer, *update_lut;
+    int32_t (*get_config)(uint32_t inst, rom_nor_cfg_t *cfg, rom_nor_opt_t *opt);
+} rom_nor_api_t;
+typedef struct {
+    uint32_t version;
+    const char *copyright;
+    void (*runBootloader)(void *arg);
+    const uint32_t *reserved0;
+    const rom_nor_api_t *flexspiNorDriver;
+} rom_tree_t;
+
+#ifdef HOST_SIM
+const void *sim_rom_tree(void);
+#define ROM_TREE() ((const rom_tree_t *)sim_rom_tree())
+#define ROM_FN_OK(p) ((p) != 0)
+#else
+#define ROM_TREE() (*(const rom_tree_t *const *)0x0020001Cu)
+/* ROM occupies 0x0020_0000..0x0021_FFFF; Thumb code addresses are odd. */
+#define ROM_FN_OK(p) ((uint32_t)(p) >= 0x00200000u && (uint32_t)(p) < 0x00220000u && ((uint32_t)(p) & 1u))
+#endif
+
 /* ---- addresses ---------------------------------------------------------- */
 #define CCM_CSCMR1          0x400FC01Cu
 #define CCM_CCGR4           0x400FC078u
 #define CCM_CCGR6           0x400FC080u
-#define MUX_SD_B1(n)        (0x401F81D4u + 4u * (n))
-#define PAD_SD_B1(n)        (0x401F83C4u + 4u * (n))
 #define FS                  0x402A8000u
 #define FS_MCR0             (FS + 0x00u)
 #define FS_INTR             (FS + 0x14u)
@@ -109,7 +140,20 @@ int lut_is_read_only(void)
 #define MB_CSCMR1     0x70u
 #define MB_LAST_INTR  0x74u
 #define MB_JEDEC2     0x78u
-#define MB_HDR_CRC    0x7Cu   /* CRC32 of bytes 0x00..0x7B */
+#define MB_ROM_VER    0x80u
+#define MB_DRV_VER    0x84u
+#define MB_OPTION     0x88u
+#define MB_RC_GETCFG  0x8Cu
+#define MB_RC_INIT    0x90u
+#define MB_MCR0_ROM   0x94u   /* MCR0 as the ROM left it */
+#define MB_CFG_RSCS   0x98u   /* config: readSampleClkSrc */
+#define MB_CFG_A1SIZE 0x9Cu   /* config: sflashA1Size */
+#define MB_CFG_FREQ   0xA0u   /* config: serialClkFreq */
+#define MB_HDR_CRC    0xFCu   /* CRC32 of bytes 0x00..0xFB */
+#define MB_MUX_BEFORE 0x4200u /* IOMUXC SW_MUX_CTL 0x401F8014..0x401F8200, 124 words */
+#define MB_MUX_AFTER  0x4400u
+#define MUX_FIRST     0x401F8014u
+#define MUX_COUNT     124u
 #define MB_SFDP       0x100u  /* 256 bytes */
 #define MB_HEAD       0x200u  /* HEAD_LEN bytes */
 #define HEAD_LEN      0x4000u
@@ -118,7 +162,8 @@ int lut_is_read_only(void)
 
 enum {
     ST_RUNNING = 1, ST_OK = 0, ST_ERR_LUT = 2, ST_ERR_RESET = 3, ST_ERR_IDLE = 4,
-    ST_ERR_CMD = 5, ST_ERR_TIMEOUT = 6, ST_ERR_JEDEC = 7, ST_ERR_LUTREAD = 8, ST_ERR_FIFO = 9
+    ST_ERR_CMD = 5, ST_ERR_TIMEOUT = 6, ST_ERR_JEDEC = 7, ST_ERR_LUTREAD = 8, ST_ERR_FIFO = 9,
+    ST_ERR_ROMAPI = 10, ST_ERR_ROMINIT = 11
 };
 
 static void mb_w(uint32_t off, uint32_t v)
@@ -203,63 +248,69 @@ static int read_range(unsigned seq, uint32_t addr, uint8_t *dst, uint32_t n)
     return 0;
 }
 
-static int flexspi_setup(void)
+static rom_nor_cfg_t g_cfg;
+
+/* Let the boot ROM configure FlexSPI exactly as it does at power-up: it picks
+ * the pin group (primary/secondary) and flash settings from the eFuses.
+ * Quad-mode setting 0 in option0 = "not configured": the ROM writes no flash
+ * status register. Afterwards the whole LUT is replaced by read-only sequences. */
+static int rom_flexspi_init(void)
 {
-    /* FlexSPI root clock = pll3_sw_clk / 8 (USB PLL is running in SDP mode). */
-    uint32_t g6 = rd32(CCM_CCGR6);
-    wr32(CCM_CCGR6, g6 & ~(3u << 10));
-    uint32_t c = rd32(CCM_CSCMR1);
-    c = (c & ~((7u << 23) | (3u << 29))) | (7u << 23) | (1u << 29);
-    wr32(CCM_CSCMR1, c);
-    wr32(CCM_CCGR6, g6 | (3u << 10));
-    uint32_t g4 = rd32(CCM_CCGR4);
-    if (!((g4 >> 2) & 3u))
-        wr32(CCM_CCGR4, g4 | (3u << 2));
-
-    /* FlexSPI A on GPIO_SD_B1_05..11 (ALT1): DQS(SION), SS0, SCLK, DATA0..3. */
-    for (uint32_t n = 5; n <= 11; n++) {
-        mb_w(MB_PIN_MUX + 4u * (n - 5), rd32(MUX_SD_B1(n)));
-        mb_w(MB_PIN_PAD + 4u * (n - 5), rd32(PAD_SD_B1(n)));
+    const rom_tree_t *tree = ROM_TREE();
+    if (!tree || !tree->flexspiNorDriver)
+        return ST_ERR_ROMAPI;
+    const rom_nor_api_t *api = tree->flexspiNorDriver;
+    mb_w(MB_ROM_VER, tree->version);
+    mb_w(MB_DRV_VER, api->version);
+    if (!ROM_FN_OK(api->get_config) || !ROM_FN_OK(api->init))
+        return ST_ERR_ROMAPI;
+    static const uint32_t opts[2] = { 0xC0000001u, 0xC0000000u };  /* SFDP probe, 30 MHz; default */
+    for (unsigned i = 0; i < 2; i++) {
+        for (unsigned k = 0; k < 128; k++)
+            g_cfg.words[k] = 0;
+        rom_nor_opt_t opt = { opts[i], 0 };
+        int32_t rc = api->get_config(0, &g_cfg, &opt);
+        mb_w(MB_OPTION, opts[i]);
+        mb_w(MB_RC_GETCFG, (uint32_t)rc);
+        if (rc != 0)
+            continue;
+        rc = api->init(0, &g_cfg);
+        mb_w(MB_RC_INIT, (uint32_t)rc);
+        if (rc == 0) {
+            mb_w(MB_CFG_RSCS, g_cfg.words[3] & 0xFFu);          /* byte 0x0C */
+            mb_w(MB_CFG_A1SIZE, g_cfg.words[20]);               /* byte 0x50 */
+            mb_w(MB_CFG_FREQ, (g_cfg.words[17] >> 16) & 0xFFu); /* byte 0x46 */
+            return 0;
+        }
     }
-    for (uint32_t n = 5; n <= 11; n++) {
-        int pullup = (n == 6 || n == 10 || n == 11);      /* CS, /WP, /HOLD stay high */
-        wr32(MUX_SD_B1(n), n == 5 ? 0x11u : 0x01u);
-        wr32(PAD_SD_B1(n), pullup ? 0xB0F1u : 0x10F1u);
-    }
+    return ST_ERR_ROMINIT;
+}
 
-    uint32_t m = rd32(FS_MCR0);
-    if (m & 2u)
-        wr32(FS_MCR0, m & ~2u);
-    wr32(FS_MCR0, rd32(FS_MCR0) | 1u);
-    uint32_t t;
-    for (t = 0; t < TIMEOUT && (rd32(FS_MCR0) & 1u); t++)
-        ;
-    if (t == TIMEOUT)
-        return ST_ERR_RESET;
-    m = rd32(FS_MCR0);
-    wr32(FS_MCR0, m | 2u);
-    m = ((m | 2u) & ~(0x30u | 0x40u | 0x80u)) | (1u << 4);  /* RXCLKSRC = DQS loopback */
-    wr32(FS_MCR0, m);
-    wr32(FS_FLSHA1CR0, 0x10000u);                            /* 64 MB window, in KB */
-    wr32(FS_FLSHA2CR0, 0);
-    wr32(FS_FLSHB1CR0, 0);
-    wr32(FS_FLSHB2CR0, 0);
-    wr32(FS_DLLACR, 0x100u);
-    wr32(FS_MCR0, m & ~2u);
+static int lut_replace_all(void)
+{
     int e = wait_idle();
     if (e)
         return e;
-
+    /* IP RX FIFO must be read through RFDR, not the AHB window. */
+    uint32_t m = rd32(FS_MCR0);
+    mb_w(MB_MCR0_ROM, m);
+    if (m & (0x40u | 0x80u)) {
+        wr32(FS_MCR0, m | 2u);
+        wr32(FS_MCR0, (m | 2u) & ~(0x40u | 0x80u));
+        wr32(FS_MCR0, m & ~(2u | 0x40u | 0x80u));
+        if ((e = wait_idle()))
+            return e;
+    }
     wr32(FS_LUTKEY, 0x5AF05AF0u);
     wr32(FS_LUTCR, 2u);
-    for (unsigned s = 0; s < NSEQ; s++)
+    for (unsigned s2 = 0; s2 < 16; s2++)
         for (unsigned w = 0; w < 4; w++)
-            wr32(FS_LUT + 16u * s + 4u * w, k_lut[s][w]);
+            wr32(FS_LUT + 16u * s2 + 4u * w, s2 < NSEQ ? k_lut[s2][w] : 0u);
     wr32(FS_LUTKEY, 0x5AF05AF0u);
     wr32(FS_LUTCR, 1u);
-    for (unsigned s = 0; s < NSEQ; s++)
+    for (unsigned s2 = 0; s2 < 16; s2++)          /* every slot: ours, or empty */
         for (unsigned w = 0; w < 4; w++)
-            if (rd32(FS_LUT + 16u * s + 4u * w) != k_lut[s][w])
+            if (rd32(FS_LUT + 16u * s2 + 4u * w) != (s2 < NSEQ ? k_lut[s2][w] : 0u))
                 return ST_ERR_LUTREAD;
     return 0;
 }
@@ -274,7 +325,16 @@ static int run(void)
     if (!lut_is_read_only())
         return ST_ERR_LUT;
     mb_w(MB_STAGE, 1);
-    if ((e = flexspi_setup()))
+    uint32_t g4 = rd32(CCM_CCGR4);                  /* IOMUXC clock, for the snapshot */
+    if (!((g4 >> 2) & 3u))
+        wr32(CCM_CCGR4, g4 | (3u << 2));
+    for (uint32_t i = 0; i < MUX_COUNT; i++)
+        mb_w(MB_MUX_BEFORE + 4u * i, rd32(MUX_FIRST + 4u * i));
+    if ((e = rom_flexspi_init()))
+        return e;
+    for (uint32_t i = 0; i < MUX_COUNT; i++)
+        mb_w(MB_MUX_AFTER + 4u * i, rd32(MUX_FIRST + 4u * i));
+    if ((e = lut_replace_all()))
         return e;
 
     mb_w(MB_STAGE, 2);
@@ -333,8 +393,10 @@ void probe_main(void)
     uint32_t nonce = mb_r(MBOX_NONCE);
     for (uint32_t i = 0; i < 0x100u; i++)
         m[i] = 0;
+    for (uint32_t i = MB_MUX_BEFORE; i < MB_MUX_AFTER + 4u * MUX_COUNT; i++)
+        m[i] = 0;
     mb_w(MB_MAGIC, MAGIC);
-    mb_w(MB_VERSION, 1);
+    mb_w(MB_VERSION, 2);
     mb_w(MB_NONCE, nonce);
     mb_w(MB_STATUS, ST_RUNNING);
     int st = run();
