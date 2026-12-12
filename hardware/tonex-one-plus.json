@@ -55,5 +55,19 @@
     "tool": "NXP spsdk sdphost error-status (read-only)",
     "observed": "2026-12-12, owner's unit",
     "note": "Unsigned images can run. A future IK stock update could burn HAB fuses; do not install IK firmware updates on research units."
-  }
+  },
+  "rom_probe_2026_12_12": {
+    "tool": "tools/rom_probe.py (SDP read-register only)",
+    "usb_analog_digprog": "0x006c0001",
+    "sec_config": "1 (open, matches HAB disabled)",
+    "boot_cfg1": "0x02 (BOOT_CFG[7:4]=0000 -> serial NOR boot via FlexSPI; BOOT_CFG1[0]=0 -> encrypted XIP not selected)",
+    "ocotp_cfg6_boot_cfg2": "0x00000000",
+    "ocotp_mem1": "0x00009c00",
+    "ocotp_mem2": "0x000000bd",
+    "ocotp_ana1": "0x5164a95f",
+    "read_errors": 2,
+    "mismatches": 0,
+    "note": "Two registers could not be read (likely IOMUXC_GPR16/17, FlexRAM config); to be confirmed from the saved JSON."
+  },
+  "boot_device": "FlexSPI serial NOR (QSPI flash), same as TONEX ONE"
 }
