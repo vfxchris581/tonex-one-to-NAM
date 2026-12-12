@@ -5,13 +5,35 @@
   "verified_on_hardware": false,
   "firmware_install_allowed": false,
   "reason": "MCU, memory, Bluetooth chip and recovery path not yet identified. See docs/01-hardware-research.md, Phase 0b.",
-  "known_features": ["bluetooth_editing", "bluetooth_audio_streaming", "trs_midi_in", "trs_midi_out", "usb_midi", "usb_audio_2x2_24bit_44k1"],
+  "known_features": [
+    "bluetooth_editing",
+    "bluetooth_audio_streaming",
+    "trs_midi_in",
+    "trs_midi_out",
+    "usb_midi",
+    "usb_audio_2x2_24bit_44k1"
+  ],
   "mcu": null,
   "memory": null,
   "flash": null,
   "codec": null,
   "bluetooth": null,
   "recovery": null,
-  "forbidden": ["write_efuses", "any_flash_write"],
-  "sources": ["https://ikmultimedia.com/products/tonexoneplus"]
+  "forbidden": [
+    "write_efuses",
+    "any_flash_write"
+  ],
+  "sources": [
+    "https://ikmultimedia.com/products/tonexoneplus",
+    "Owner's unit, macOS System Information USB report (2026-12-12)"
+  ],
+  "usb_stock": {
+    "vendor_id": "0x1963",
+    "product_id": "0x00eb",
+    "bcd_device": "0x0103",
+    "manufacturer": "IK Multimedia",
+    "product": "TONEX ONE+",
+    "speed": "USB 2.0 High Speed (480 Mb/s)",
+    "observed": "2026-12-12, owner's unit, macOS System Information"
+  }
 }
