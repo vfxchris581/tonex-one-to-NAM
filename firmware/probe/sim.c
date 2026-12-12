@@ -15,7 +15,7 @@ int lut_is_read_only(void);
 static uint32_t regs_a[0x1000], regs_v[0x1000];
 static int nregs;
 static uint8_t g_mbox[MBOX_SIZE];
-static uint8_t flash[64 * 1024], sfdp[256];
+static uint8_t flash[16u << 20], sfdp[256];
 static uint8_t fifo[128];
 static uint32_t lutcr_locked;
 static unsigned long n_writes;
@@ -78,7 +78,7 @@ static void run_ip(void)
     switch (op) {
     case 0x9F: fifo[0] = 0xEF; fifo[1] = 0x40; fifo[2] = 0x18; break;
     case 0x5A: memcpy(fifo, sfdp + addr, size); break;
-    case 0x0B: memcpy(fifo, flash + addr, size); break;
+    case 0x0B: if (addr + size > sizeof flash) die("read past end of flash", addr); memcpy(fifo, flash + addr, size); break;
     case 0x05: fifo[0] = 0x00; break;
     case 0x35: fifo[0] = 0x02; break;
     case 0x15: fifo[0] = 0x60; break;
@@ -154,7 +154,8 @@ int main(int argc, char **argv)
     *slot(0x400FC078u) = 0xFFFFFFF3u;   /* IOMUXC gated, like the ONE+ ROM */
     *slot(0x400FC080u) = 0xFFFFF3FFu;   /* FlexSPI gated */
     *slot(0x400FC01Cu) = 0x04900000u;
-    memset(flash, 0xFF, sizeof flash);
+    { uint32_t x = 2463534242u; for (uint32_t i = 0; i < sizeof flash; i += 4) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; memcpy(flash + i, &x, 4); } }
+    memset(flash, 0xFF, 0x2000);
     memcpy(flash, "FCFB", 4);
     put32(flash + 0x50, 16u << 20);
     uint32_t ivt[11] = {0x412000D1u, 0x60002401u, 0, 0, 0x60001020u, 0x60001000u, 0, 0, 0x60000000u, 0x100000u, 0};
@@ -172,6 +173,9 @@ int main(int argc, char **argv)
 
     if (!lut_is_read_only()) { fprintf(stderr, "LUT not read-only\n"); return 4; }
     put32(g_mbox + MBOX_NONCE, argc > 2 ? (uint32_t)strtoul(argv[2], 0, 0) : 0x12345678u);
+    put32(g_mbox + MBOX_START, argc > 3 ? (uint32_t)strtoul(argv[3], 0, 0) : 0);
+    put32(g_mbox + MBOX_LEN, argc > 4 ? (uint32_t)strtoul(argv[4], 0, 0) : 0x4000u);
+    if (getenv("SIM_FLASH_OUT")) { FILE *g = fopen(getenv("SIM_FLASH_OUT"), "wb"); fwrite(flash, 1, sizeof flash, g); fclose(g); }
     probe_main();
     for (uint32_t i = 0; i < 64; i++) {             /* whole LUT must now be read-only */
         uint32_t w = *slot(FS + 0x200u + 4 * i);
@@ -184,6 +188,6 @@ int main(int argc, char **argv)
     FILE *f = fopen(argv[1], "wb");
     fwrite(g_mbox, 1, sizeof g_mbox, f);
     fclose(f);
-    fprintf(stderr, "sim: %lu register writes, all inside allow-list\n", n_writes);
+    if (getenv("SIM_VERBOSE")) fprintf(stderr, "sim: %lu register writes, all inside allow-list\n", n_writes);
     return 0;
 }

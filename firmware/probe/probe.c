@@ -128,9 +128,9 @@ int lut_is_read_only(void)
 #define MB_STAGE      0x10u
 #define MB_JEDEC      0x14u
 #define MB_SR         0x18u
-#define MB_HEAD_CRC1  0x1Cu
-#define MB_HEAD_CRC2  0x20u
-#define MB_HEAD_LEN   0x24u
+#define MB_DATA_CRC1  0x1Cu
+#define MB_DATA_CRC2  0x20u
+#define MB_DATA_LEN   0x24u
 #define MB_SFDP_CRC1  0x28u
 #define MB_SFDP_CRC2  0x2Cu
 #define MB_PIN_MUX    0x30u   /* 7 words */
@@ -149,21 +149,24 @@ int lut_is_read_only(void)
 #define MB_CFG_RSCS   0x98u   /* config: readSampleClkSrc */
 #define MB_CFG_A1SIZE 0x9Cu   /* config: sflashA1Size */
 #define MB_CFG_FREQ   0xA0u   /* config: serialClkFreq */
+#define MB_DATA_START 0xA4u
+#define MB_MISMATCH   0xA8u   /* 64-byte chunks that differed between the two flash passes */
 #define MB_HDR_CRC    0xFCu   /* CRC32 of bytes 0x00..0xFB */
-#define MB_MUX_BEFORE 0x4200u /* IOMUXC SW_MUX_CTL 0x401F8014..0x401F8200, 124 words */
-#define MB_MUX_AFTER  0x4400u
+#define MB_MUX_BEFORE 0x0200u /* IOMUXC SW_MUX_CTL 0x401F8014..0x401F8200, 124 words */
+#define MB_MUX_AFTER  0x0400u
 #define MUX_FIRST     0x401F8014u
 #define MUX_COUNT     124u
 #define MB_SFDP       0x100u  /* 256 bytes */
-#define MB_HEAD       0x200u  /* HEAD_LEN bytes */
-#define HEAD_LEN      0x4000u
+#define MB_DATA       0x1000u /* the flash window */
+#define DATA_MAX      0x20000u
+#define FLASH_LIMIT   0x1000000u
 
 #define MAGIC 0x52505854u     /* "TXPR" */
 
 enum {
     ST_RUNNING = 1, ST_OK = 0, ST_ERR_LUT = 2, ST_ERR_RESET = 3, ST_ERR_IDLE = 4,
     ST_ERR_CMD = 5, ST_ERR_TIMEOUT = 6, ST_ERR_JEDEC = 7, ST_ERR_LUTREAD = 8, ST_ERR_FIFO = 9,
-    ST_ERR_ROMAPI = 10, ST_ERR_ROMINIT = 11
+    ST_ERR_ROMAPI = 10, ST_ERR_ROMINIT = 11, ST_ERR_PARAM = 12, ST_ERR_MISMATCH = 13
 };
 
 static void mb_w(uint32_t off, uint32_t v)
@@ -371,18 +374,32 @@ static int run(void)
     mb_w(MB_SFDP_CRC2, crc2);
 
     mb_w(MB_STAGE, 5);
-    uint8_t *hd = mbox() + MB_HEAD;
-    mb_w(MB_HEAD_LEN, HEAD_LEN);
-    if ((e = read_range(SEQ_READ, 0, hd, HEAD_LEN)))
+    uint32_t start = mb_r(MBOX_START), len = mb_r(MBOX_LEN);
+    mb_w(MB_DATA_START, start);
+    mb_w(MB_DATA_LEN, len);
+    if (len == 0 || len > DATA_MAX || (len & 63u) || (start & 63u) || start >= FLASH_LIMIT ||
+        len > FLASH_LIMIT - start)
+        return ST_ERR_PARAM;
+    uint8_t *d = mbox() + MB_DATA;
+    if ((e = read_range(SEQ_READ, start, d, len)))
         return e;
-    mb_w(MB_HEAD_CRC1, crc32_update(0, hd, HEAD_LEN));
+    mb_w(MB_DATA_CRC1, crc32_update(0, d, len));
     crc2 = 0;
-    for (uint32_t o = 0; o < HEAD_LEN; o += 64) {   /* second, independent pass */
-        if ((e = ip_read(SEQ_READ, o, tmp, 64)))
+    uint32_t mism = 0;
+    for (uint32_t o = 0; o < len; o += 64) {         /* second, independent flash pass */
+        if ((e = ip_read(SEQ_READ, start + o, tmp, 64)))
             return e;
         crc2 = crc32_update(crc2, tmp, 64);
+        for (unsigned k = 0; k < 64; k++)
+            if (tmp[k] != d[o + k]) {
+                mism++;
+                break;
+            }
     }
-    mb_w(MB_HEAD_CRC2, crc2);
+    mb_w(MB_DATA_CRC2, crc2);
+    mb_w(MB_MISMATCH, mism);
+    if (mism)
+        return ST_ERR_MISMATCH;
     mb_w(MB_STAGE, 6);
     return ST_OK;
 }
@@ -394,9 +411,9 @@ void probe_main(void)
     for (uint32_t i = 0; i < 0x100u; i++)
         m[i] = 0;
     for (uint32_t i = MB_MUX_BEFORE; i < MB_MUX_AFTER + 4u * MUX_COUNT; i++)
-        m[i] = 0;
+        m[i] = 0;   /* params at 0x0F00 are left as the host wrote them */
     mb_w(MB_MAGIC, MAGIC);
-    mb_w(MB_VERSION, 2);
+    mb_w(MB_VERSION, 3);
     mb_w(MB_NONCE, nonce);
     mb_w(MB_STATUS, ST_RUNNING);
     int st = run();

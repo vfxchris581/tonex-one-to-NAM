@@ -5,8 +5,10 @@
 #include <stdint.h>
 
 #define MBOX_ADDR   0x20240000u          /* OCRAM2: results for the host */
-#define MBOX_SIZE   0x8000u
-#define MBOX_NONCE  0x7F00u              /* offset: host writes a nonce here */
+#define MBOX_SIZE   0x21000u             /* header + 128 KB data window */
+#define MBOX_NONCE  0x0F00u              /* params written by the host: nonce, */
+#define MBOX_START  0x0F04u              /*   flash window start,              */
+#define MBOX_LEN    0x0F08u              /*   window length (<= 128 KB)        */
 
 #ifdef HOST_SIM
 uint32_t rd32(uint32_t addr);

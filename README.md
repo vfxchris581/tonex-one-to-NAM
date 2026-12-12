@@ -12,10 +12,11 @@ identified.
 | | Status |
 |---|---|
 | TONEX ONE hardware | Identified from public open-source firmware: NXP i.MX RT1061 @ 600 MHz, 16 MB QSPI flash, SDRAM, AK4619VN codec, mask-ROM USB recovery. **Not yet confirmed on our own unit.** |
-| TONEX ONE+ hardware | **Unknown.** Read-only until identified. |
+| TONEX ONE+ hardware | **Identified on the owner's unit:** NXP i.MX RT106x, HAB open, mask-ROM USB recovery (footswitch at power-up), Winbond W25Q128JV 16 MB QSPI on the secondary FlexSPI pins. Stock firmware unsigned, plaintext. |
 | NAM on the pedal | A2-Lite fits (~32 % CPU, estimate from published M7 benchmarks). A2-Full and classic NAM do not. |
 | NAM feasibility prototype | **Run: 7/7 A2-Lite captures pass** in the desktop and Cortex-M7 (C path) engines, ESR ≤ 2e-11 vs the reference model (`docs/02`). Cycle count on the real RT1061 still to measure. |
-| Firmware backup / install / restore | Not started. No flash writes exist in this repo. |
+| Firmware backup | `tools/tonex_flash.py backup` / `verify` - read-only, resumable, chip-ID bound, SHA-256. Tested end-to-end in simulation; **not yet run on the pedal**. |
+| Firmware install / restore | Not started. No flash writes exist in this repo. |
 | Desktop app, TONE3000 browser, installers | Not started. |
 
 Nothing in this repo claims a pedal has been flashed, backed up or restored.
@@ -28,6 +29,18 @@ hardware/            per-pedal hardware configurations (ONE, ONE+)
 prototype/           NAM DSP feasibility harness
 third_party/         TONE3000 embedded NAM A2 engines (MIT)
 ```
+
+## Pedal tools (read-only)
+
+Pedal in recovery mode (hold the footswitch while plugging in USB), NXP spsdk installed in `~/nxp-tools`:
+
+```sh
+~/nxp-tools/bin/python tools/tonex_flash.py identify
+~/nxp-tools/bin/python tools/tonex_flash.py backup      # 16 MB, resumable, ~10-20 min
+~/nxp-tools/bin/python tools/tonex_flash.py verify      # re-reads the flash, compares with the backup
+```
+
+Tests (simulator, no pedal needed): `python3 tools/test_tonex_flash.py`
 
 ## Run the feasibility prototype
 

@@ -58,7 +58,7 @@ def main():
     sha = hashlib.sha256(img).hexdigest()
     print("image %d bytes (code %d), bss ends 0x%08x, sha256 %s" % (len(img), len(code), bss_end, sha))
 
-    tool = os.path.join(ROOT, "tools", "flash_id_ram.py")
+    tool = os.path.join(ROOT, "tools", "tonex_flash.py")
     src = open(tool).read()
     b64 = base64.b64encode(img).decode()
     lines = "\n".join(b64[i:i + 76] for i in range(0, len(b64), 76))
