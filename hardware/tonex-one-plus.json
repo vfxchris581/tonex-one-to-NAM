@@ -67,7 +67,12 @@
     "ocotp_ana1": "0x5164a95f",
     "read_errors": 2,
     "mismatches": 0,
-    "note": "Two registers could not be read (likely IOMUXC_GPR16/17, FlexRAM config); to be confirmed from the saved JSON."
+    "note": "IOMUXC_GPR16/17 (FlexRAM config) are not readable over SDP on this unit. OCOTP CFG0/CFG1 (unique chip ID) deliberately not stored in the repo.",
+    "ocotp_lock": "0x40b28003",
+    "ocotp_cfg2": "0x50010059",
+    "ocotp_cfg3": "0x00420602",
+    "ocotp_cfg4_boot_cfg0": "0x00000702",
+    "ocotp_cfg5_boot_cfg1": "0x00103018"
   },
   "boot_device": "FlexSPI serial NOR (QSPI flash), same as TONEX ONE"
 }

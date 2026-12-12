@@ -39,8 +39,7 @@ REGISTERS = [
     ("SRC_SBMR1", 0x400F8004),
     ("SRC_SRSR", 0x400F8008),
     ("SRC_SBMR2", 0x400F801C),
-    ("IOMUXC_GPR16", 0x400AC040),
-    ("IOMUXC_GPR17", 0x400AC044),
+    # IOMUXC_GPR16/17 removed: the TONEX ONE+ boot ROM refuses SDP reads there.
 ]
 # OCOTP fuse shadow registers, 0x10 apart. Deliberately stops at ANA2 (0x4F0):
 # everything above can contain keys or key hashes and is not needed.

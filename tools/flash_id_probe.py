@@ -115,20 +115,40 @@ class SdpDev:
             from spsdk.sdp.interfaces.usb import SdpUSBInterface
         except Exception as e:  # pragma: no cover
             raise SystemExit("Cannot import spsdk (%s). Run with ~/nxp-tools/bin/python" % e)
-        devs = SdpUSBInterface.scan(device_id="0x1fc9:0x0135")
+        self._SDP, self._If = SDP, SdpUSBInterface
+        self.open()
+
+    def open(self):
+        # 10 s like the sdphost command line (the library default is only 2 s).
+        devs = self._If.scan(device_id="0x1fc9:0x0135", timeout=10000)
         if not devs:
             raise SystemExit("Pedal not found in recovery mode. Replug with the footswitch held.")
-        self.sdp = SDP(devs[0], cmd_exception=True)
+        self.sdp = self._SDP(devs[0], cmd_exception=True)
         self.sdp.open()
 
+    def reopen(self):
+        try:
+            self.sdp.close()
+        except Exception:
+            pass
+        time.sleep(1.0)
+        self.open()
+
     def rbytes(self, addr, n):
-        d = self.sdp.read_safe(addr, n)
+        try:
+            d = self.sdp.read_safe(addr, n)
+        except Exception as e:
+            raise IOError("read 0x%08x: %s" % (addr, e))
         if d is None or len(d) < n:
             raise IOError("read 0x%08x failed" % addr)
         return bytes(d[:n])
 
     def w32(self, addr, val):
-        if not self.sdp.write_safe(addr, val):
+        try:
+            ok = self.sdp.write_safe(addr, val)
+        except Exception as e:
+            raise IOError("write 0x%08x: %s" % (addr, e))
+        if not ok:
             raise IOError("write 0x%08x failed" % addr)
 
     def close(self):
@@ -245,7 +265,14 @@ class Probe:
 
     # -- setup -------------------------------------------------------------
     def preflight(self):
-        sbmr2 = self.r32(SRC_SBMR2)
+        try:
+            sbmr2 = self.r32(SRC_SBMR2)
+        except IOError as e:
+            if not hasattr(self.dev, "reopen"):
+                raise
+            print("    first read failed (%s); reconnecting once ..." % e)
+            self.dev.reopen()
+            sbmr2 = self.r32(SRC_SBMR2)
         if (sbmr2 >> 24) & 3 != 1:
             raise SystemExit("Chip is not in serial-downloader mode (SBMR2=0x%08x)." % sbmr2)
         pll = self.r32(CCM_ANALOG_PLL_USB1)
