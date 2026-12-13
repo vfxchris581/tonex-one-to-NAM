@@ -15,8 +15,8 @@ identified.
 | TONEX ONE+ hardware | **Identified on the owner's unit:** NXP i.MX RT106x, HAB open, mask-ROM USB recovery (footswitch at power-up), Winbond W25Q128JV 16 MB QSPI on the secondary FlexSPI pins. Stock firmware unsigned, plaintext. |
 | NAM on the pedal | A2-Lite fits (~32 % CPU, estimate from published M7 benchmarks). A2-Full and classic NAM do not. |
 | NAM feasibility prototype | **Run: 7/7 A2-Lite captures pass** in the desktop and Cortex-M7 (C path) engines, ESR ≤ 2e-11 vs the reference model (`docs/02`). Cycle count on the real RT1061 still to measure. |
-| Firmware backup | `tools/tonex_flash.py backup` / `verify` - read-only, resumable, chip-ID bound, SHA-256. Tested end-to-end in simulation; **not yet run on the pedal**. |
-| Firmware restore | `restore` / `write-test` with a separate writer (read, WREN, 4 KB erase, page program only; armed by the host; sector-verified; boot header last). Tested in simulation; **not yet run on the pedal**. |
+| Firmware backup | `tools/tonex_flash.py backup` / `verify` - read-only, resumable, chip-ID bound, SHA-256. **Full 16 MB backup taken and independently verified on the owner's ONE+.** |
+| Firmware restore | `restore` / `write-test` with a separate writer (read, WREN, 4 KB erase, page program only; armed by the host; sector-verified; boot header last). **Proven on the owner's ONE+**: window restore and write-test passed (2026-12-12). |
 | Custom firmware install | Not started. |
 | Desktop app, TONE3000 browser, installers | Not started. |
 

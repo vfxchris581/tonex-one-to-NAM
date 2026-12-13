@@ -1,10 +1,10 @@
 {
   "id": "tonex-one-plus",
   "name": "IK Multimedia TONEX ONE+",
-  "support_level": "research (flash identified, read-only access proven)",
+  "support_level": "backup + restore proven on hardware",
   "verified_on_hardware": false,
   "firmware_install_allowed": false,
-  "reason": "Stock backup taken and independently verified. Next gate: restore tool (first flash writes) tested on this unit. No flash writes until then.",
+  "reason": "Backup verified and write/restore path proven. Custom firmware install still not allowed until the RAM-boot firmware works and audio hardware is identified.",
   "known_features": [
     "bluetooth_editing",
     "bluetooth_audio_streaming",
@@ -139,6 +139,12 @@
       "tool": "1.2 writer 95bd1226",
       "event": "restore --window 0xfe0000: 1 sector rewritten (erase only), 31 identical, independent re-read matches backup",
       "result": "first successful on-pedal restore"
+    },
+    {
+      "date": "2026-12-12",
+      "tool": "1.2 writer 95bd1226",
+      "event": "write-test PASSED: dry run 0 to write; 1 sector erased+programmed, independent read confirms pattern; restored to blank; independent read matches backup",
+      "result": "erase, program, read-back and restore proven on the owner's ONE+"
     }
   ]
 }
