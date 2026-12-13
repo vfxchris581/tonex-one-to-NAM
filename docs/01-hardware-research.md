@@ -78,3 +78,21 @@ can manage presets through the stock protocol, and the firmware tab is disabled.
   `.namb` reader, reference model. https://github.com/tone-3000/embedded
 - **TonexOneController** (ESP32-S3 controller speaking the stock USB protocol).
   https://github.com/Builty/TonexOneController
+
+## ONE pin map (from OpenRig, not yet verified on any pedal)
+
+Taken from OpenRig's `board.c`, `codec.c` and `qspi_ro.c` (MIT). Recorded here as wiring facts only; no firmware code copied into this repo.
+
+- **Codec AK4619VN:** I²C address 0x10, bit-banged on GPIO_SD_B1_11 (SCL) and GPIO_SD_B1_10 (SDA); power-down on GPIO_B1_04.
+- **Audio clocks and data:** 12.288 MHz MCLK on GPIO_B0_13; SAI1 clocks on GPIO_B0_14/B0_15; receive on GPIO_B1_00; transmit on GPIO_B1_01.
+- **Footswitch:** GPIO_B1_08 (GPIO2_IO24), active-low. **ALT button:** GPIO_SD_B1_04 (GPIO3_IO04), active-low.
+- **Knobs (ADC1):** Bass GPIO_AD_B1_05, Mid GPIO_AD_B1_04, Treble GPIO_AD_B0_14, Volume GPIO_AD_B0_15.
+- **LEDs:** 12 RGB channels driven as GPIO outputs.
+
+### Conflict: flash pins
+
+OpenRig says the flash chip shares SD_B1_10 and SD_B1_11 with the codec's I²C lines. On the ONE+ the stock flash answered on the secondary pin group GPIO_AD_B1_09..15, and backup, verify and write-test all passed on that wiring. The ONE and ONE+ may route flash differently, or one of the two readings is wrong. This must be resolved before any flash work on the ONE.
+
+### Status for the ONE+
+
+The ONE+ audio codec, its I²C address and its knob, footswitch and LED pins are still unknown. The ONE map above should not be used for the ONE+ until checked against the ONE+'s own firmware or board.
