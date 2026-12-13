@@ -125,5 +125,20 @@
     "duration_min": "~22",
     "verify": "VERIFIED 2026-12-12: independent re-read, 128/128 windows match the saved file (sha256 b9127bfb...)",
     "stored": "owner's Mac only (not in this repo)"
-  }
+  },
+  "write_path_log": [
+    {
+      "date": "2026-12-12",
+      "tool": "1.1 writer e489b9af",
+      "event": "write-test: sector 0xFFF000 erased OK (blank-checked), program verify FAILED twice -> writer stopped",
+      "cause": "writer wrote INTR.IPTXWE before the transfer, which PUSHES stale TX FIFO data; dump showed 4096 non-blank random bytes (pattern shifted by one 64-byte chunk)",
+      "fixed_in": "writer 95bd1226"
+    },
+    {
+      "date": "2026-12-12",
+      "tool": "1.2 writer 95bd1226",
+      "event": "restore --window 0xfe0000: 1 sector rewritten (erase only), 31 identical, independent re-read matches backup",
+      "result": "first successful on-pedal restore"
+    }
+  ]
 }
