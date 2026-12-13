@@ -43,7 +43,7 @@ import sys
 import time
 import zlib
 
-TOOL_VERSION = "1.1"
+TOOL_VERSION = "1.2"
 BASE = 0x20220000
 MBOX = 0x20240000
 P_NONCE, P_START, P_LEN = 0x0F00, 0x0F04, 0x0F08
@@ -268,14 +268,15 @@ def _session_run_writer(self, start, data, armed, jedec):
     r = {"status": u32(hdr, 0x0C), "stage": u32(hdr, 0x10), "identical": u32(hdr, 0x28),
          "written": u32(hdr, 0x2C), "would_write": u32(hdr, 0x30), "erases": u32(hdr, 0x34),
          "programs": u32(hdr, 0x38), "fail_addr": u32(hdr, 0x3C), "armed": u32(hdr, 0x40),
-         "retries": u32(hdr, 0x50), "crc1": u32(hdr, 0x1C), "crc2": u32(hdr, 0x20), "sr": u32(hdr, 0x18)}
+         "retries": u32(hdr, 0x50), "crc1": u32(hdr, 0x1C), "crc2": u32(hdr, 0x20), "sr": hex(u32(hdr, 0x18)),
+         "sr1_after": hex(u32(hdr, 0x48)), "last_intr": hex(u32(hdr, 0x74)), "mcr0": hex(u32(hdr, 0x94))}
     if r["armed"] != (1 if armed else 0):
         raise WriterError("writer armed state does not match the request")
     if r["status"] != 0:
         msg = STATUS.get(r["status"], "code %d" % r["status"])
         if r["status"] in (7, 12, 14, 15, 21) or r["stage"] < 5:
             raise ProbeError("writer refused before writing: %s" % msg)
-        raise WriterError("%s (window 0x%06x, sector 0x%06x)" % (msg, start, r["fail_addr"]))
+        raise WriterError("%s (window 0x%06x, sector 0x%06x; writer report %s)" % (msg, start, r["fail_addr"], r))
     if armed and r["crc1"] != crc:
         raise WriterError("window 0x%06x does not match after writing" % start)
     return r
@@ -548,11 +549,12 @@ def load_verified_backup(outdir, uid, path=None):
     return path, meta, blob
 
 
-def scan_differences(sess, meta, blob):
-    w, n, diff = meta["window"], meta["size"] // meta["window"], []
+def scan_differences(sess, meta, blob, only=None):
+    w, diff = meta["window"], []
+    starts = sorted(only) if only else [i * w for i in range(meta["size"] // w)]
+    n = len(starts)
     t0 = time.time()
-    for i in range(n):
-        s = i * w
+    for i, s in enumerate(starts):
         hdr, _ = sess.run_window_retry(s, w, fetch_data=False)
         if u32(hdr, 0x1C) != zlib.crc32(blob[s:s + w]) & 0xFFFFFFFF:
             diff.append(s)
@@ -566,18 +568,31 @@ def boot_last(windows):
     return sorted(w for w in windows if w != 0) + ([0] if 0 in windows else [])
 
 
-def cmd_restore(sess, outdir, path, dry_run, yes, ask):
+def parse_windows(items, meta):
+    out = set()
+    for it in items or []:
+        a = int(it, 0)
+        if a < 0 or a >= meta["size"]:
+            raise StopError("Window address %s is outside the flash." % it)
+        out.add(a - a % meta["window"])
+    return out
+
+
+def cmd_restore(sess, outdir, path, dry_run, yes, ask, windows=None):
     log = sess.log
     log("Connecting ...")
     uid = sess.connect()["chip_uid"]
     path, meta, blob = load_verified_backup(outdir, uid, path)
     jed = jedec_int(meta["jedec"])
     log("Backup: %s (sha256 %s..., verified %s)" % (os.path.basename(path), meta["sha256"][:16], meta["verified"][-1]["time"]))
+    only = parse_windows(windows, meta)
+    if only:
+        log("Limited to window(s): %s" % ", ".join("0x%06x" % a for a in sorted(only)))
     log("Comparing the pedal's flash with the backup (read-only) ...")
-    diff = scan_differences(sess, meta, blob)
+    diff = scan_differences(sess, meta, blob, only)
     w = meta["window"]
     if dry_run:
-        targets = boot_last(set(diff) | {0})
+        targets = boot_last(set(diff) | (set(only) if only else {0}))
         log("DRY RUN: running the writer UNARMED on %d window(s) - it compares and reports only." % len(targets))
         total = 0
         for s in targets:
@@ -606,13 +621,75 @@ def cmd_restore(sess, outdir, path, dry_run, yes, ask):
             raise StopError("WRITE PROBLEM: %s. The boot ROM recovery is intact: keep the pedal in recovery "
                             "mode and run 'restore' again." % e)
         log("  window 0x%06x restored: %d sector(s) rewritten, %d already identical" % (s, r["written"], r["identical"]))
-    log("Checking the whole flash against the backup ...")
-    left = scan_differences(sess, meta, blob)
+    log("Checking %s against the backup ..." % ("those windows" if only else "the whole flash"))
+    left = scan_differences(sess, meta, blob, only)
     if left:
         raise StopError("After restore %d window(s) still differ: %s. Run restore again." % (
             len(left), ", ".join("0x%06x" % s for s in left)))
     log("")
-    log("RESTORE COMPLETE AND VERIFIED: the flash matches %s exactly." % os.path.basename(path))
+    if only:
+        log("RESTORE COMPLETE AND VERIFIED for window(s) %s. Run 'verify' for a whole-flash check." % (
+            ", ".join("0x%06x" % a for a in sorted(only))))
+    else:
+        log("RESTORE COMPLETE AND VERIFIED: the flash matches %s exactly." % os.path.basename(path))
+    return 0
+
+
+def analyse_sector(got, want, before):
+    """Explain how a written sector differs from what was intended."""
+    n = len(got)
+    rep = {"bytes_equal_to_pattern": sum(a == b for a, b in zip(got, want)),
+           "bytes_ff": got.count(0xFF), "bytes_00": got.count(0), "bytes_equal_to_backup": sum(a == b for a, b in zip(got, before)),
+           "first_32_got": got[:32].hex(), "first_32_wanted": want[:32].hex()}
+    for k in (1, 2, -1):   # pattern shifted by whole 64-byte chunks?
+        sh = sum(got[i] == want[i - 64 * k] for i in range(max(0, 64 * k), min(n, n + 64 * k)))
+        rep["match_if_shifted_%+d_chunks" % k] = sh
+    chunks_ok = sum(got[i:i + 64] == want[i:i + 64] for i in range(0, n, 64))
+    rep["64b_chunks_correct"] = "%d/%d" % (chunks_ok, n // 64)
+    return rep
+
+
+def diagnose_sector(sess, win, sec, want, before):
+    _, data = sess.run_window_retry(win, meta_window(), fetch_data=True)
+    got = data[sec - win:sec - win + SECTOR]
+    rep = analyse_sector(got, want, before)
+    path = os.path.join(os.path.expanduser("~"), "tonex-writetest-sector.bin")
+    with open(path, "wb") as f:
+        f.write(got)
+    sess.log("  Diagnosis of sector 0x%06x (saved to %s):" % (sec, path))
+    for k, v in rep.items():
+        sess.log("    %-28s %s" % (k, v))
+    return rep
+
+
+def meta_window():
+    return WINDOW
+
+
+def cmd_dump(sess, outdir, addr_text, length_text):
+    log = sess.log
+    uid = sess.connect()["chip_uid"]
+    addr, length = int(addr_text, 0), int(length_text or "0x1000", 0)
+    if addr < 0 or length <= 0 or addr + length > FLASH_LIMIT:
+        raise StopError("Range outside the 16 MB flash.")
+    out = b""
+    a = addr - addr % WINDOW
+    while a < addr + length:
+        _, d = sess.run_window_retry(a, WINDOW)
+        out += d
+        a += WINDOW
+    off = addr - (addr - addr % WINDOW)
+    data = out[off:off + length]
+    path = os.path.join(os.path.expanduser("~"), "tonex-dump-%06x-%x.bin" % (addr, length))
+    with open(path, "wb") as f:
+        f.write(data)
+    log("Read 0x%06x..0x%06x (%d bytes, read twice on the pedal). Saved %s" % (addr, addr + length, length, path))
+    log("  0xFF bytes: %d, 0x00 bytes: %d, first 32: %s" % (data.count(0xFF), data.count(0), data[:32].hex()))
+    b = latest_backup(outdir, uid)
+    if b:
+        ref = open(b, "rb").read()[addr:addr + length]
+        diff = [i for i in range(length) if data[i] != ref[i]]
+        log("  vs backup: %d byte(s) differ%s" % (len(diff), (", first at 0x%06x" % (addr + diff[0])) if diff else ""))
     return 0
 
 
@@ -655,7 +732,7 @@ def cmd_write_test(sess, outdir, yes, ask):
         log("  1/4 pattern written: 1 sector erased + programmed, read back OK")
         hdr, _ = sess.run_window_retry(win, w, fetch_data=False)
         if u32(hdr, 0x1C) != zlib.crc32(mod) & 0xFFFFFFFF:
-            raise StopError("Independent read does not show the pattern.")
+            raise WriterError("independent read does not show the pattern")
         log("  2/4 independent read confirms the pattern")
         r2 = sess.run_writer(win, orig, True, jed)
         if (r2["written"], r2["identical"]) != (1, w // SECTOR - 1):
@@ -663,10 +740,15 @@ def cmd_write_test(sess, outdir, yes, ask):
         log("  3/4 sector restored to blank, read back OK")
         hdr, _ = sess.run_window_retry(win, w, fetch_data=False)
         if u32(hdr, 0x1C) != zlib.crc32(orig) & 0xFFFFFFFF:
-            raise StopError("Independent read after restore does not match the backup. Run 'restore'.")
+            raise WriterError("independent read after restore does not match the backup")
         log("  4/4 independent read matches the backup again")
     except (ProbeError, WriterError) as e:
-        raise StopError("Write test stopped: %s. Run 'restore' with the verified backup." % e)
+        log("Write test stopped: %s" % e)
+        try:
+            diagnose_sector(sess, win, sec, pattern, orig[sec - win:sec - win + SECTOR])
+        except Exception as d:
+            log("  (could not read the sector for diagnosis: %s)" % d)
+        raise StopError("Fix it with: tonex_flash.py restore --window 0x%06x" % win)
     log("")
     log("WRITE TEST PASSED: erase, program, read-back and restore all work on this pedal.")
     return 0
@@ -675,8 +757,10 @@ def cmd_write_test(sess, outdir, yes, ask):
 def main(argv=None, rom=None, log=print, ask=input):
     ap = argparse.ArgumentParser(description="TONEX ONE+ flash identify / backup / verify (read-only)")
     ap.add_argument("command", nargs="?", default="identify",
-                    choices=["identify", "backup", "verify", "restore", "write-test"])
-    ap.add_argument("file", nargs="?", help="backup .bin (default: newest for this pedal)")
+                    choices=["identify", "backup", "verify", "restore", "write-test", "dump"])
+    ap.add_argument("file", nargs="?", help="backup .bin (default: newest for this pedal); for dump: start address")
+    ap.add_argument("length", nargs="?", help="dump: length in bytes (default 0x1000)")
+    ap.add_argument("--window", action="append", help="restore: only this 128 KB window (repeatable), e.g. 0xfe0000")
     ap.add_argument("--dry-run", action="store_true", help="restore: compare and report only, write nothing")
     ap.add_argument("--yes", action="store_true", help="skip the typed confirmation")
     ap.add_argument("--dir", default=os.path.join(os.path.expanduser("~"), "tonex-backups"))
@@ -691,7 +775,11 @@ def main(argv=None, rom=None, log=print, ask=input):
         if a.command == "verify":
             return cmd_verify(sess, a.dir, a.file)
         if a.command == "restore":
-            return cmd_restore(sess, a.dir, a.file, a.dry_run, a.yes, ask)
+            return cmd_restore(sess, a.dir, a.file, a.dry_run, a.yes, ask, a.window)
+        if a.command == "dump":
+            if not a.file:
+                raise StopError("dump needs an address, e.g. dump 0xfff000 0x1000")
+            return cmd_dump(sess, a.dir, a.file, a.length)
         return cmd_write_test(sess, a.dir, a.yes, ask)
     except StopError as e:
         log("STOP: %s" % e)
@@ -751,7 +839,7 @@ AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 """
-WRITER_IMAGE_SHA256 = "e489b9af3f9585f5d9f6b4a9fa03cbf51eefa9fde29c1dc7494a935db8a458db"
+WRITER_IMAGE_SHA256 = "95bd122669a40f325957b57778eaaf6201c3487674a1ae5d7b7d865ed08887f1"
 WRITER_IMAGE_B64 = """
 0QAgQEEAIiAAAAAAAAAAACAAIiAAACIgAAAAAAAAAAAAACIgAAwAAAAAAAAAAAAAAAAAAAAAAAAA
 AAAAAAAAAHK2A0iA8wiIAPCs/P7nAAAA/yMgAPEAUAD1EBABYHBHAPEAUAD1EBAAaHBHMLXAQwpE
@@ -792,9 +880,9 @@ oEDH+KQwx/iwkP/3kPzH+BSQB0YAKH/0Gq7/9wj9B0YAKH/0FK40IP/3UfwA6wkBNCD/90b8IEb/
 k0L50QnxQAkGm5lF8NEgRv/3Hv0HRgAof/TgrQebWUoS+AEbE/gBD4hCi9EFmYtC9tEsIP/3EvxB
 HCwg//cI/ArxAQoL5yBG//cO/ARGMOchRhwg//f8+zFGICD/9/j7tEIg0UpKApuTQgXRQPYMcP/3
 9PugQhjRBiEQIP/36Pus5RUnquUMJ6jlDiem5QdGpOUIJ6LlByeg5QGfnuUPJ5zlEyea5Q0nmOUU
-J5bl//el/AdGACh/9JGt//ft+wdGACh/9IutHSNA9ksCxvi8MHJhpOsIAi9LSkTG+KAgASLG+KQw
+J5bl//el/AdGACh/9JGt//ft+wdGACh/9IutHSNA9gsCxvi8MHJhpOsIAi9LSkTG+KAgASLG+KQw
 A0bG+LAgcmlSBn/1Iq9KRihJk3gEMhL4AwwbBEPqACMS+AQMA0MS+AEMQ+oAY0H4BDshS5lC7NFA
-I3Nh//fM+0EjB0ZzYQAof/RWrf/3RPwHRgAof/RQrTgg//eN+0EcOCD/94P7W+chRjwg//d++wSb
+I3Nh//fM+wEjB0ZzYQAof/RWrf/3RPwHRgAof/RQrTgg//eN+0EcOCD/94P7W+chRjwg//d++wSb
 ACs/9PyuEic95TAgC0r/93r7QRwwIP/3cPsCm5NCf/RkrwAjBE4Ek/HmUAsiIFwNIiCAhB4AAIAq
 QFdSRSFAAAcAgIEqQMCBKkBztT9LACE/SpNCcdP/96D8T/DgItL4FD3bAx7VACPC+IQ9v/NPj9L4
 gD1D9uB0w/PJAMPzTjNbAQPqBAYBRkbqgXUBOcL4bF/50iA7E/EgD/LRv/NPj7/zb48rStL4QDEj

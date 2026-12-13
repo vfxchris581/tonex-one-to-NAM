@@ -150,7 +150,11 @@ static int ip_write64(uint32_t addr, const uint8_t *src)
     if (e)
         return e;
     wr32(FS_IPTXFCR, TXFCR_VAL);
-    wr32(FS_INTR, INTR_DONE | INTR_GE | INTR_ERR | INTR_SEQTO | INTR_TXWE);
+    /* Clear only DONE/error flags. Writing 1 to IPTXWE is not a "clear": it PUSHES
+     * the TX FIFO to the flash engine (NXP's driver only writes it after loading
+     * data). Writing it here sent stale FIFO data as the page (bug found on the
+     * pedal, 2026-12-12: sector verify failed after programming). */
+    wr32(FS_INTR, INTR_DONE | INTR_GE | INTR_ERR | INTR_SEQTO);
     wr32(FS_IPCR0, addr);
     wr32(FS_IPCR1, ((uint32_t)W_PP << 16) | 64u);
     wr32(FS_IPCMD, 1u);
@@ -162,9 +166,9 @@ static int ip_write64(uint32_t addr, const uint8_t *src)
     for (uint32_t i = 0; i < 64; i += 4)
         wr32(FS_TFDR + i, (uint32_t)src[i] | ((uint32_t)src[i + 1] << 8) |
                           ((uint32_t)src[i + 2] << 16) | ((uint32_t)src[i + 3] << 24));
-    wr32(FS_INTR, INTR_TXWE);                              /* push the chunk */
+    wr32(FS_INTR, INTR_TXWE);                              /* push the loaded chunk */
     e = ip_wait_done();
-    wr32(FS_INTR, INTR_DONE | INTR_TXWE);
+    wr32(FS_INTR, INTR_DONE);
     return e;
 }
 

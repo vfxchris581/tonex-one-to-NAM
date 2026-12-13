@@ -44,11 +44,12 @@ class FakeRom:
     in the simulator against a persistent simulated flash file."""
     OCRAM = 0x20200000
 
-    def __init__(self, flash, uid=(0x6d6095d3, 0x411241d7), die_after_jumps=None, corrupt_reads=0):
+    def __init__(self, flash, uid=(0x6d6095d3, 0x411241d7), die_after_jumps=None, corrupt_reads=0, sabotage=None):
         self.ram = bytearray(0x80000)
         self.flash, self.uid, self.jumps, self.die_after = flash, uid, 0, die_after_jumps
         self.corrupt_reads, self.opened = corrupt_reads, False
         self.erase_log = flash + ".erases"
+        self.sabotage = sabotage          # (addr, len): garble flash here after the first writer run
 
     def open(self):
         if self.die_after is not None and self.jumps > self.die_after:
@@ -97,6 +98,14 @@ class FakeRom:
         subprocess.check_call([exe, mout], env=env)
         mb = open(mout, "rb").read()
         self.ram[mo:mo + len(mb)] = mb
+        armed = struct.unpack_from("<I", self.ram, mo + t.P_ARM)[0] == t.ARM_MAGIC
+        if exe == WSIM and armed and self.sabotage:
+            a, n = self.sabotage
+            f = bytearray(open(self.flash, "rb").read())
+            for i in range(a, a + n):
+                f[i] = 0x00
+            open(self.flash, "wb").write(f)
+            self.sabotage = None
 
     def erases(self):
         return open(self.erase_log).read().split() if os.path.exists(self.erase_log) else []
@@ -263,6 +272,36 @@ def test_restore_refuses_unverified_or_foreign_backup():
     rom = FakeRom(flash)
     rc, log = run(["restore", "--dir", d], rom, answer="RESTORE")
     assert rc == 1 and "not passed 'verify'" in log and rom.erases() == [], log
+
+
+def test_write_test_failure_is_diagnosed_and_window_restore_fixes_it():
+    flash = new_flash()
+    d, _ = make_verified_backup(flash)
+    rom = FakeRom(flash, sabotage=(0xFFF000, 0x1000))
+    rc, log = run(["write-test", "--dir", d], rom, answer="WRITE-TEST")
+    assert rc == 1 and "Diagnosis of sector 0xfff000" in log and "bytes_00" in log and "restore --window 0xfe0000" in log, log
+    assert open(flash, "rb").read() != open(FLASH, "rb").read()
+    rom = FakeRom(flash)
+    os.remove(rom.erase_log)
+    rc, log = run(["restore", "--window", "0xfe0000", "--dir", d], rom, answer="RESTORE")
+    assert rc == 0 and "RESTORE COMPLETE AND VERIFIED for window(s) 0xfe0000" in log, log
+    assert "compared   1/1" in log, log
+    assert open(flash, "rb").read() == open(FLASH, "rb").read()
+    assert rom.erases() == ["0xfff000"], rom.erases()
+
+
+def test_dump_compares_with_backup():
+    flash = new_flash()
+    d, _ = make_verified_backup(flash)
+    home = tempfile.mkdtemp()
+    old = os.environ["HOME"]
+    os.environ["HOME"] = home
+    try:
+        rc, log = run(["dump", "0x1000", "0x20", "--dir", d], FakeRom(flash))
+    finally:
+        os.environ["HOME"] = old
+    assert rc == 0 and "vs backup: 0 byte(s) differ" in log, log
+    assert open(os.path.join(home, "tonex-dump-001000-20.bin"), "rb").read() == open(FLASH, "rb").read()[0x1000:0x1020]
 
 
 if __name__ == "__main__":

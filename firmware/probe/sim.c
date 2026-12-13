@@ -124,6 +124,11 @@ void wr32(uint32_t a, uint32_t v)
     if (a >= FS && o == 0x14u) {                               /* INTR w1c */
         *slot(a) &= ~v;
 #ifdef SIM_WRITER
+        /* IPTXWE: writing 1 PUSHES the TX FIFO contents to the flash engine. Real
+         * hardware accepts it at any time (data then goes out with the next write
+         * command), so a push without a waiting page-program is a bug: fail. */
+        if ((v & (1u << 6)) && !pending_pp)
+            die("IPTXWE written with no page program waiting (would push stale TX FIFO data)", v);
         if ((v & (1u << 6)) && pending_pp) {                   /* host pushed the TX chunk */
             pending_pp = 0;
             if (wel) { for (uint32_t i = 0; i < pp_size; i++) flash[pp_addr + i] &= txbuf[i]; n_prog++; wip_left = 3; }
