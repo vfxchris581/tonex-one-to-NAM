@@ -16,7 +16,10 @@ static uint32_t regs_a[0x1000], regs_v[0x1000];
 static int nregs;
 static uint8_t g_mbox[MBOX_SIZE];
 static uint8_t flash[16u << 20], sfdp[256];
-static uint8_t fifo[128];
+static uint8_t fifo[128], txbuf[128];
+static int wel, wip_left, pending_pp __attribute__((unused));
+static uint32_t pp_addr __attribute__((unused)), pp_size __attribute__((unused)), win_lo, win_hi;
+static unsigned long n_erase, n_prog;
 static uint32_t lutcr_locked;
 static unsigned long n_writes;
 
@@ -41,7 +44,9 @@ static void die(const char *m, uint32_t a)
 static int allowed(uint32_t a)
 {
     if (a == 0x400FC078u) return 1;
-    if (a >= FS + 0x180u && a < FS + 0x200u) return 0;   /* TX FIFO */
+#ifndef SIM_WRITER
+    if (a >= FS + 0x180u && a < FS + 0x200u) return 0;   /* TX FIFO: never for the read-only probe */
+#endif
     return a >= FS && a < FS + 0x400u;
 }
 
@@ -76,13 +81,34 @@ static void run_ip(void)
     memset(fifo, 0, sizeof fifo);
     if (size > 64) die("IP read larger than 64 bytes", size);
     switch (op) {
-    case 0x9F: fifo[0] = 0xEF; fifo[1] = 0x40; fifo[2] = 0x18; break;
+    case 0x9F: fifo[0] = 0xEF; fifo[1] = 0x70; fifo[2] = 0x18; break;
     case 0x5A: memcpy(fifo, sfdp + addr, size); break;
     case 0x0B: if (addr + size > sizeof flash) die("read past end of flash", addr); memcpy(fifo, flash + addr, size); break;
-    case 0x05: fifo[0] = 0x00; break;
+    case 0x05: fifo[0] = (uint8_t)((wip_left > 0) | (wel << 1)); if (wip_left > 0) wip_left--; break;
     case 0x35: fifo[0] = 0x02; break;
     case 0x15: fifo[0] = 0x60; break;
-    default: die("flash received non-read opcode", op);
+#ifdef SIM_WRITER
+    case 0x06: if (wip_left) die("WREN while busy", addr); wel = 1; break;
+    case 0x20:
+        if (wip_left) die("erase while busy", addr);
+        if (addr % 4096) die("unaligned sector erase", addr);
+        if (addr < win_lo || addr + 4096 > win_hi) die("ERASE OUTSIDE REQUESTED WINDOW", addr);
+        if (wel) {
+            memset(flash + addr, 0xFF, 4096); n_erase++; wip_left = 25;
+            const char *el = getenv("SIM_ERASE_LOG");
+            if (el) { FILE *g = fopen(el, "a"); fprintf(g, "0x%06x\n", addr); fclose(g); }
+        }
+        wel = 0;
+        break;
+    case 0x02:
+        if (wip_left) die("program while busy", addr);
+        if (addr < win_lo || addr + size > win_hi) die("PROGRAM OUTSIDE REQUESTED WINDOW", addr);
+        if ((addr & 0xFF) + size > 256) die("program crosses a page", addr);
+        pending_pp = 1; pp_addr = addr; pp_size = size;
+        *slot(FS + 0x14u) |= 1u << 6;            /* IPTXWE: room in TX FIFO */
+        return;
+#endif
+    default: die("flash received a forbidden opcode", op);
     }
     *slot(FS + 0xF0u) = (size + 7) / 8;              /* IPRXFSTS.FILL */
     *slot(FS + 0x14u) |= 1u | (1u << 5);
@@ -95,7 +121,20 @@ void wr32(uint32_t a, uint32_t v)
     n_writes++;
     uint32_t o = a - FS;
     if (a >= FS && o == 0x00u) v &= ~1u;                       /* SWRESET self-clears */
-    if (a >= FS && o == 0x14u) { *slot(a) &= ~v; return; }     /* INTR w1c */
+    if (a >= FS && o == 0x14u) {                               /* INTR w1c */
+        *slot(a) &= ~v;
+#ifdef SIM_WRITER
+        if ((v & (1u << 6)) && pending_pp) {                   /* host pushed the TX chunk */
+            pending_pp = 0;
+            if (wel) { for (uint32_t i = 0; i < pp_size; i++) flash[pp_addr + i] &= txbuf[i]; n_prog++; wip_left = 3; }
+            wel = 0;
+            *slot(FS + 0x14u) |= 1u;
+        }
+#endif
+        return;
+    }
+    if (a >= FS + 0x180u && a < FS + 0x200u) { memcpy(txbuf + (a - FS - 0x180u), &v, 4); return; }
+    if (a >= FS && o == 0xBCu) { if (v & 1u) memset(txbuf, 0xEE, sizeof txbuf); *slot(a) = v & ~1u; return; }
     if (a >= FS && o == 0x1Cu) lutcr_locked = v & 1u;
     if (a >= FS && o == 0xB8u && (v & 1u)) { memset(fifo, 0, sizeof fifo); *slot(FS + 0xF0u) = 0; v &= ~1u; }
     *slot(a) = v;
@@ -154,8 +193,14 @@ int main(int argc, char **argv)
     *slot(0x400FC078u) = 0xFFFFFFF3u;   /* IOMUXC gated, like the ONE+ ROM */
     *slot(0x400FC080u) = 0xFFFFF3FFu;   /* FlexSPI gated */
     *slot(0x400FC01Cu) = 0x04900000u;
+    const char *ff = getenv("SIM_FLASH_FILE");
+    FILE *fl = ff ? fopen(ff, "rb") : 0;
+    int loaded = fl && fread(flash, 1, sizeof flash, fl) == sizeof flash;
+    if (fl) fclose(fl);
+    if (!loaded) {
     { uint32_t x = 2463534242u; for (uint32_t i = 0; i < sizeof flash; i += 4) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; memcpy(flash + i, &x, 4); } }
     memset(flash, 0xFF, 0x2000);
+    memset(flash + (15u << 20), 0xFF, 1u << 20);   /* last MB blank, like unused space */
     memcpy(flash, "FCFB", 4);
     put32(flash + 0x50, 16u << 20);
     uint32_t ivt[11] = {0x412000D1u, 0x60002401u, 0, 0, 0x60001020u, 0x60001000u, 0, 0, 0x60000000u, 0x100000u, 0};
@@ -165,26 +210,46 @@ int main(int argc, char **argv)
     srand(1);
     static const uint16_t thumb[] = {0x4770, 0xB510, 0xBD10, 0x2000, 0x6800, 0x4B02};
     for (int i = 0x2008; i < 0x4000; i += 2) { uint16_t t = thumb[rand() % 6]; memcpy(flash + i, &t, 2); }
+    }
     memset(sfdp, 0xFF, sizeof sfdp);
     memcpy(sfdp, "SFDP\x06\x01\x00\xff", 8);
     uint8_t ph[8] = {0x00, 0x06, 0x01, 0x10, 0x80, 0x00, 0x00, 0xFF};
     memcpy(sfdp + 8, ph, 8);
     put32(sfdp + 0x84, 0x07FFFFFFu);
 
+#ifndef SIM_WRITER
     if (!lut_is_read_only()) { fprintf(stderr, "LUT not read-only\n"); return 4; }
-    put32(g_mbox + MBOX_NONCE, argc > 2 ? (uint32_t)strtoul(argv[2], 0, 0) : 0x12345678u);
-    put32(g_mbox + MBOX_START, argc > 3 ? (uint32_t)strtoul(argv[3], 0, 0) : 0);
-    put32(g_mbox + MBOX_LEN, argc > 4 ? (uint32_t)strtoul(argv[4], 0, 0) : 0x4000u);
+#endif
+    const char *mi = getenv("SIM_MBOX_IN");
+    if (mi) {
+        FILE *g = fopen(mi, "rb");
+        if (!g || fread(g_mbox, 1, sizeof g_mbox, g) != sizeof g_mbox) die("cannot read SIM_MBOX_IN", 0);
+        fclose(g);
+    } else {
+        put32(g_mbox + MBOX_NONCE, argc > 2 ? (uint32_t)strtoul(argv[2], 0, 0) : 0x12345678u);
+        put32(g_mbox + MBOX_START, argc > 3 ? (uint32_t)strtoul(argv[3], 0, 0) : 0);
+        put32(g_mbox + MBOX_LEN, argc > 4 ? (uint32_t)strtoul(argv[4], 0, 0) : 0x4000u);
+    }
+    memcpy(&win_lo, g_mbox + MBOX_START, 4);
+    memcpy(&win_hi, g_mbox + MBOX_LEN, 4);
+    win_hi += win_lo;
     if (getenv("SIM_FLASH_OUT")) { FILE *g = fopen(getenv("SIM_FLASH_OUT"), "wb"); fwrite(flash, 1, sizeof flash, g); fclose(g); }
     probe_main();
     for (uint32_t i = 0; i < 64; i++) {             /* whole LUT must now be read-only */
         uint32_t w = *slot(FS + 0x200u + 4 * i);
         for (int h = 0; h < 2; h++) {
             uint32_t in = (w >> (16 * h)) & 0xFFFF, op = in >> 10, x = in & 0xFF;
+#ifdef SIM_WRITER
+            if (op == 1 && x != 0x9F && x != 0x0B && x != 0x05 && x != 0x35 && x != 0x15 && x != 0x06 && x != 0x20 && x != 0x02)
+                die("LUT holds a command outside the writer allow-list", x);
+#else
             if (op == 1 && x != 0x9F && x != 0x5A && x != 0x0B && x != 0x05 && x != 0x35 && x != 0x15)
                 die("LUT still holds non-read command after probe", x);
+#endif
         }
     }
+    if (ff) { FILE *g = fopen(ff, "wb"); fwrite(flash, 1, sizeof flash, g); fclose(g); }
+    if (getenv("SIM_VERBOSE")) fprintf(stderr, "sim: %lu erases, %lu programs\n", n_erase, n_prog);
     FILE *f = fopen(argv[1], "wb");
     fwrite(g_mbox, 1, sizeof g_mbox, f);
     fclose(f);

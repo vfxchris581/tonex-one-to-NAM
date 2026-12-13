@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-TONEX ONE+ flash tool (Phase 0/1) - identify, back up and verify the pedal's
-16 MB QSPI flash. READ-ONLY: nothing in this tool can write to the flash.
+TONEX ONE+ flash tool (Phase 0/1) - identify, back up, verify and restore the
+pedal's 16 MB QSPI flash. identify/backup/verify are READ-ONLY.
 
 How it works: a small probe (firmware/probe, embedded below, 2 KB) is loaded
 into the pedal's on-chip RAM through the NXP boot ROM's USB serial
@@ -16,6 +16,16 @@ USB, release after 2 s. Then:
     ~/nxp-tools/bin/python tonex_flash.py identify
     ~/nxp-tools/bin/python tonex_flash.py backup          # ~10-20 min, resumable
     ~/nxp-tools/bin/python tonex_flash.py verify          # re-reads flash, compares with the backup
+    ~/nxp-tools/bin/python tonex_flash.py restore --dry-run   # what a restore would write; writes nothing
+    ~/nxp-tools/bin/python tonex_flash.py write-test      # write + restore one blank 4 KB sector
+    ~/nxp-tools/bin/python tonex_flash.py restore         # write the verified backup back
+
+WRITING (restore, write-test) uses a separate writer program (firmware/probe/
+writer.c) that only has: read, status read, write-enable, 4 KB sector erase and
+page program - no chip erase, block erase or protection changes. It does
+nothing unless armed by this tool, writes only sectors that differ, verifies
+every sector, and writes the boot header (sector 0) last. Restore only accepts
+a backup of THIS pedal that has passed 'verify'.
 
 Backups go to ~/tonex-backups/. Each .bin has a .json next to it with the
 SHA-256, per-window CRC32s, flash ID and this pedal's unique chip ID (a later
@@ -33,7 +43,7 @@ import sys
 import time
 import zlib
 
-TOOL_VERSION = "1.0"
+TOOL_VERSION = "1.1"
 BASE = 0x20220000
 MBOX = 0x20240000
 P_NONCE, P_START, P_LEN = 0x0F00, 0x0F04, 0x0F08
@@ -42,19 +52,30 @@ SRC_SBMR2 = 0x400F801C
 OCOTP_CFG0, OCOTP_CFG1 = 0x401F4410, 0x401F4420
 HAB_OPEN = 0x56787856
 MAGIC, MB_VERSION = 0x52505854, 3
+WMAGIC, ARM_MAGIC = 0x52575854, 0x21455257
+P_DATA_CRC, P_ARM, P_JEDEC = 0x0F0C, 0x0F10, 0x0F14
+SECTOR = 0x1000
 FLASH_LIMIT = 16 << 20
 STATUS = {0: "OK", 1: "still running (did not finish)", 2: "LUT safety check failed",
           3: "FlexSPI reset timeout", 4: "FlexSPI idle timeout", 5: "FlexSPI command error",
           6: "FlexSPI command timeout", 7: "no valid flash ID", 8: "LUT readback mismatch",
           9: "RX FIFO timeout", 10: "ROM flexspi_nor API not found / implausible",
           11: "ROM flexspi_nor get_config/init failed", 12: "bad window parameters",
-          13: "the two flash passes differed"}
+          13: "the two flash passes differed", 14: "uploaded data failed its CRC (nothing written)",
+          15: "flash write protection is active (nothing written)", 16: "write-enable not accepted",
+          17: "flash stayed busy (timeout)", 18: "sector did not erase cleanly",
+          19: "sector did not verify after programming", 20: "window did not verify at the end",
+          21: "writer LUT safety check failed"}
 STAGES = {0: "start", 1: "controller setup", 2: "flash ID", 3: "status registers",
           4: "SFDP", 5: "data window", 6: "done"}
 
 
 class ProbeError(Exception):
     pass
+
+
+class WriterError(Exception):
+    """The writer ran and reported a problem. Flash in that window may be partly written."""
 
 
 class StopError(Exception):
@@ -129,6 +150,9 @@ class Session:
         self.img = base64.b64decode(PROBE_IMAGE_B64)
         if hashlib.sha256(self.img).hexdigest() != PROBE_IMAGE_SHA256:
             raise StopError("Embedded probe image is corrupt (SHA-256 mismatch). Re-download this file.")
+        self.wimg = base64.b64decode(WRITER_IMAGE_B64)
+        if hashlib.sha256(self.wimg).hexdigest() != WRITER_IMAGE_SHA256:
+            raise StopError("Embedded writer image is corrupt (SHA-256 mismatch). Re-download this file.")
         self.chip_uid = None
 
     def connect(self):
@@ -208,6 +232,61 @@ class Session:
                 last = e
                 self.log("    window 0x%06x: %s - retrying (%d/%d)" % (start, e, i + 1, tries))
         raise StopError("Window 0x%06x failed %d times (%s). Nothing was written to flash." % (start, tries, last))
+
+
+def _session_run_writer(self, start, data, armed, jedec):
+    """Upload the writer + data, run it once. Returns a result dict.
+    Raises ProbeError if the writer never ran (safe to retry), WriterError if it ran and failed."""
+    nonce = struct.unpack("<I", os.urandom(4))[0] | 1
+    rom, crc = self.rom, zlib.crc32(data) & 0xFFFFFFFF
+    params = struct.pack("<IIIIII", nonce, start, len(data), crc, ARM_MAGIC if armed else 0, jedec)
+    try:
+        rom.write_file(MBOX, bytes(0x100))
+        rom.write_file(MBOX + P_NONCE, params)
+        if rom.read(MBOX + P_NONCE, len(params)) != params:
+            raise ProbeError("parameter read-back mismatch")
+        rom.write_file(MBOX + DATA_OFF, data)
+        rom.write_file(BASE, self.wimg)
+        if rom.read(BASE, len(self.wimg)) != self.wimg:
+            raise ProbeError("writer upload did not read back identically")
+    except (IOError, OSError) as e:
+        raise ProbeError("upload: %s" % e)
+    rom.jump(BASE)
+    rom.close()
+    time.sleep(self.post_jump_delay)
+    if not self._reconnect():
+        raise StopError("The pedal did not come back within %d s while WRITING window 0x%06x. "
+                        "Put it back in recovery mode and run 'restore' with your verified backup - "
+                        "the boot ROM recovery cannot be erased, so this is recoverable." % (self.return_timeout, start))
+    try:
+        hdr = rom.read(MBOX, 0x100)
+    except (IOError, OSError) as e:
+        raise WriterError("could not read the writer's report (%s); run 'verify'/'restore'" % e)
+    if u32(hdr, 0) != WMAGIC or u32(hdr, 8) != nonce or u32(hdr, 4) != 1 or \
+            u32(hdr, 0xFC) != zlib.crc32(hdr[:0xFC]) & 0xFFFFFFFF:
+        raise WriterError("no valid writer report in RAM; run 'verify'/'restore'")
+    r = {"status": u32(hdr, 0x0C), "stage": u32(hdr, 0x10), "identical": u32(hdr, 0x28),
+         "written": u32(hdr, 0x2C), "would_write": u32(hdr, 0x30), "erases": u32(hdr, 0x34),
+         "programs": u32(hdr, 0x38), "fail_addr": u32(hdr, 0x3C), "armed": u32(hdr, 0x40),
+         "retries": u32(hdr, 0x50), "crc1": u32(hdr, 0x1C), "crc2": u32(hdr, 0x20), "sr": u32(hdr, 0x18)}
+    if r["armed"] != (1 if armed else 0):
+        raise WriterError("writer armed state does not match the request")
+    if r["status"] != 0:
+        msg = STATUS.get(r["status"], "code %d" % r["status"])
+        if r["status"] in (7, 12, 14, 15, 21) or r["stage"] < 5:
+            raise ProbeError("writer refused before writing: %s" % msg)
+        raise WriterError("%s (window 0x%06x, sector 0x%06x)" % (msg, start, r["fail_addr"]))
+    if armed and r["crc1"] != crc:
+        raise WriterError("window 0x%06x does not match after writing" % start)
+    return r
+
+
+Session.run_writer = _session_run_writer
+
+
+def jedec_int(text):
+    b = bytes.fromhex(text.replace(" ", ""))
+    return b[0] | (b[1] << 8) | (b[2] << 16)
 
 
 def jedec_of(hdr):
@@ -451,20 +530,169 @@ def cmd_verify(sess, outdir, path=None):
     return 0
 
 
-def main(argv=None, rom=None, log=print):
+def load_verified_backup(outdir, uid, path=None):
+    path = path or latest_backup(outdir, uid)
+    if not path:
+        raise StopError("No backup for this pedal (chip %s) in %s." % (uid, outdir))
+    meta = json.load(open(path[:-4] + ".json"))
+    if not str(meta.get("tool", "")).startswith("tonex_flash.py backup"):
+        raise StopError("%s was not made by this tool." % path)
+    if meta.get("chip_uid") != uid:
+        raise StopError("That backup is from a different pedal (chip %s); this pedal is %s." % (meta.get("chip_uid"), uid))
+    blob = open(path, "rb").read()
+    if hashlib.sha256(blob).hexdigest() != meta["sha256"] or len(blob) != meta["size"]:
+        raise StopError("The backup file does not match its recorded SHA-256 - it has been changed or damaged.")
+    ver = meta.get("verified") or []
+    if not ver or ver[-1].get("mismatched_windows"):
+        raise StopError("This backup has not passed 'verify' yet. Run verify first.")
+    return path, meta, blob
+
+
+def scan_differences(sess, meta, blob):
+    w, n, diff = meta["window"], meta["size"] // meta["window"], []
+    t0 = time.time()
+    for i in range(n):
+        s = i * w
+        hdr, _ = sess.run_window_retry(s, w, fetch_data=False)
+        if u32(hdr, 0x1C) != zlib.crc32(blob[s:s + w]) & 0xFFFFFFFF:
+            diff.append(s)
+        if (i + 1) % 8 == 0 or i + 1 == n:
+            sess.log("  compared %3d/%d windows, %d differ, about %s left" % (
+                i + 1, n, len(diff), fmt_time((time.time() - t0) / (i + 1) * (n - i - 1))))
+    return diff
+
+
+def boot_last(windows):
+    return sorted(w for w in windows if w != 0) + ([0] if 0 in windows else [])
+
+
+def cmd_restore(sess, outdir, path, dry_run, yes, ask):
+    log = sess.log
+    log("Connecting ...")
+    uid = sess.connect()["chip_uid"]
+    path, meta, blob = load_verified_backup(outdir, uid, path)
+    jed = jedec_int(meta["jedec"])
+    log("Backup: %s (sha256 %s..., verified %s)" % (os.path.basename(path), meta["sha256"][:16], meta["verified"][-1]["time"]))
+    log("Comparing the pedal's flash with the backup (read-only) ...")
+    diff = scan_differences(sess, meta, blob)
+    w = meta["window"]
+    if dry_run:
+        targets = boot_last(set(diff) | {0})
+        log("DRY RUN: running the writer UNARMED on %d window(s) - it compares and reports only." % len(targets))
+        total = 0
+        for s in targets:
+            r = sess.run_writer(s, blob[s:s + w], False, jed)
+            total += r["would_write"]
+            log("  window 0x%06x: %d sectors identical, %d would be written, 0 written" % (s, r["identical"], r["would_write"]))
+        log("")
+        log("DRY RUN COMPLETE: a restore would write %d sector(s) in %d window(s). Nothing was written." % (total, len(diff)))
+        return 0
+    if not diff:
+        log("The pedal's flash already matches the backup exactly. Nothing to write.")
+        return 0
+    order = boot_last(diff)
+    log("")
+    log("%d window(s) differ: %s" % (len(order), ", ".join("0x%06x" % s for s in order)))
+    log("Only differing 4 KB sectors inside them will be erased and rewritten; the boot header goes last.")
+    if not yes and ask("Type RESTORE to write the backup to the pedal: ").strip() != "RESTORE":
+        log("Cancelled. Nothing was written.")
+        return 1
+    for s in order:
+        try:
+            r = sess.run_writer(s, blob[s:s + w], True, jed)
+        except ProbeError as e:
+            raise StopError("Window 0x%06x: %s. Run restore again." % (s, e))
+        except WriterError as e:
+            raise StopError("WRITE PROBLEM: %s. The boot ROM recovery is intact: keep the pedal in recovery "
+                            "mode and run 'restore' again." % e)
+        log("  window 0x%06x restored: %d sector(s) rewritten, %d already identical" % (s, r["written"], r["identical"]))
+    log("Checking the whole flash against the backup ...")
+    left = scan_differences(sess, meta, blob)
+    if left:
+        raise StopError("After restore %d window(s) still differ: %s. Run restore again." % (
+            len(left), ", ".join("0x%06x" % s for s in left)))
+    log("")
+    log("RESTORE COMPLETE AND VERIFIED: the flash matches %s exactly." % os.path.basename(path))
+    return 0
+
+
+def cmd_write_test(sess, outdir, yes, ask):
+    log = sess.log
+    log("Connecting ...")
+    uid = sess.connect()["chip_uid"]
+    path, meta, blob = load_verified_backup(outdir, uid)
+    jed, w = jedec_int(meta["jedec"]), meta["window"]
+    sec = next((a for a in range(meta["size"] - SECTOR, -1, -SECTOR)
+                if blob[a:a + SECTOR] == b"\xff" * SECTOR), None)
+    if sec is None:
+        raise StopError("No blank 4 KB sector found in the backup; write test skipped.")
+    win = sec - sec % w
+    orig = blob[win:win + w]
+    log("Test sector: 0x%06x (blank in the backup), inside window 0x%06x." % (sec, win))
+    hdr, _ = sess.run_window_retry(win, w, fetch_data=False)
+    if u32(hdr, 0x1C) != zlib.crc32(orig) & 0xFFFFFFFF:
+        raise StopError("That window already differs from the backup. Run 'restore' first.")
+    try:
+        r0 = sess.run_writer(win, orig, False, jed)
+    except (ProbeError, WriterError) as e:
+        raise StopError("Writer dry run failed: %s. Nothing was written." % e)
+    if (r0["would_write"], r0["identical"], r0["erases"], r0["programs"]) != (0, w // SECTOR, 0, 0):
+        raise StopError("Writer dry run reported something unexpected (%s). Nothing was written." % r0)
+    log("  0/4 writer dry run on the pedal (unarmed): %d sectors compared, 0 to write, nothing written" % r0["identical"])
+    log("This erases and programs ONE blank 4 KB sector, checks it, then erases it back to blank.")
+    if not yes and ask("Type WRITE-TEST to continue: ").strip() != "WRITE-TEST":
+        log("Cancelled. Nothing was written.")
+        return 1
+    seed = os.urandom(8)
+    pattern = b"".join(hashlib.sha256(seed + bytes([i])).digest() for i in range(SECTOR // 32))
+    mod = bytearray(orig)
+    mod[sec - win:sec - win + SECTOR] = pattern
+    mod = bytes(mod)
+    try:
+        r1 = sess.run_writer(win, mod, True, jed)
+        if (r1["written"], r1["identical"]) != (1, w // SECTOR - 1):
+            raise StopError("Unexpected write count: %s" % r1)
+        log("  1/4 pattern written: 1 sector erased + programmed, read back OK")
+        hdr, _ = sess.run_window_retry(win, w, fetch_data=False)
+        if u32(hdr, 0x1C) != zlib.crc32(mod) & 0xFFFFFFFF:
+            raise StopError("Independent read does not show the pattern.")
+        log("  2/4 independent read confirms the pattern")
+        r2 = sess.run_writer(win, orig, True, jed)
+        if (r2["written"], r2["identical"]) != (1, w // SECTOR - 1):
+            raise StopError("Unexpected restore count: %s" % r2)
+        log("  3/4 sector restored to blank, read back OK")
+        hdr, _ = sess.run_window_retry(win, w, fetch_data=False)
+        if u32(hdr, 0x1C) != zlib.crc32(orig) & 0xFFFFFFFF:
+            raise StopError("Independent read after restore does not match the backup. Run 'restore'.")
+        log("  4/4 independent read matches the backup again")
+    except (ProbeError, WriterError) as e:
+        raise StopError("Write test stopped: %s. Run 'restore' with the verified backup." % e)
+    log("")
+    log("WRITE TEST PASSED: erase, program, read-back and restore all work on this pedal.")
+    return 0
+
+
+def main(argv=None, rom=None, log=print, ask=input):
     ap = argparse.ArgumentParser(description="TONEX ONE+ flash identify / backup / verify (read-only)")
-    ap.add_argument("command", nargs="?", default="identify", choices=["identify", "backup", "verify"])
-    ap.add_argument("file", nargs="?", help="backup .bin to verify (default: newest for this pedal)")
+    ap.add_argument("command", nargs="?", default="identify",
+                    choices=["identify", "backup", "verify", "restore", "write-test"])
+    ap.add_argument("file", nargs="?", help="backup .bin (default: newest for this pedal)")
+    ap.add_argument("--dry-run", action="store_true", help="restore: compare and report only, write nothing")
+    ap.add_argument("--yes", action="store_true", help="skip the typed confirmation")
     ap.add_argument("--dir", default=os.path.join(os.path.expanduser("~"), "tonex-backups"))
     a = ap.parse_args(argv)
-    log("TONEX ONE+ flash tool %s - read-only (probe sha256 %s...)" % (TOOL_VERSION, PROBE_IMAGE_SHA256[:12]))
+    log("TONEX ONE+ flash tool %s (probe %s..., writer %s...)" % (TOOL_VERSION, PROBE_IMAGE_SHA256[:12], WRITER_IMAGE_SHA256[:12]))
     try:
         sess = Session(rom or Rom(), log)
         if a.command == "identify":
             return cmd_identify(sess, os.path.expanduser("~"))
         if a.command == "backup":
             return cmd_backup(sess, a.dir)
-        return cmd_verify(sess, a.dir, a.file)
+        if a.command == "verify":
+            return cmd_verify(sess, a.dir, a.file)
+        if a.command == "restore":
+            return cmd_restore(sess, a.dir, a.file, a.dry_run, a.yes, ask)
+        return cmd_write_test(sess, a.dir, a.yes, ask)
     except StopError as e:
         log("STOP: %s" % e)
         return 1
@@ -522,6 +750,63 @@ AAAAAQAAwAAAAMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+"""
+WRITER_IMAGE_SHA256 = "e489b9af3f9585f5d9f6b4a9fa03cbf51eefa9fde29c1dc7494a935db8a458db"
+WRITER_IMAGE_B64 = """
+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
 """
 # --- END GENERATED ---
 

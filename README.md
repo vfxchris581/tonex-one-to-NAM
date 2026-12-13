@@ -16,7 +16,8 @@ identified.
 | NAM on the pedal | A2-Lite fits (~32 % CPU, estimate from published M7 benchmarks). A2-Full and classic NAM do not. |
 | NAM feasibility prototype | **Run: 7/7 A2-Lite captures pass** in the desktop and Cortex-M7 (C path) engines, ESR ≤ 2e-11 vs the reference model (`docs/02`). Cycle count on the real RT1061 still to measure. |
 | Firmware backup | `tools/tonex_flash.py backup` / `verify` - read-only, resumable, chip-ID bound, SHA-256. Tested end-to-end in simulation; **not yet run on the pedal**. |
-| Firmware install / restore | Not started. No flash writes exist in this repo. |
+| Firmware restore | `restore` / `write-test` with a separate writer (read, WREN, 4 KB erase, page program only; armed by the host; sector-verified; boot header last). Tested in simulation; **not yet run on the pedal**. |
+| Custom firmware install | Not started. |
 | Desktop app, TONE3000 browser, installers | Not started. |
 
 Nothing in this repo claims a pedal has been flashed, backed up or restored.
@@ -38,6 +39,9 @@ Pedal in recovery mode (hold the footswitch while plugging in USB), NXP spsdk in
 ~/nxp-tools/bin/python tools/tonex_flash.py identify
 ~/nxp-tools/bin/python tools/tonex_flash.py backup      # 16 MB, resumable, ~10-20 min
 ~/nxp-tools/bin/python tools/tonex_flash.py verify      # re-reads the flash, compares with the backup
+~/nxp-tools/bin/python tools/tonex_flash.py write-test  # writer dry run, then write + restore one blank sector
+~/nxp-tools/bin/python tools/tonex_flash.py restore --dry-run   # full compare + unarmed writer; writes nothing
+~/nxp-tools/bin/python tools/tonex_flash.py restore     # write a verified backup of THIS pedal back
 ```
 
 Tests (simulator, no pedal needed): `python3 tools/test_tonex_flash.py`

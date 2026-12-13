@@ -88,6 +88,7 @@ const void *sim_rom_tree(void);
 #define INS(op, x)   (((uint32_t)(op) << 10) | (uint32_t)(x))   /* 1 pad */
 #define PAIR(a, b)   ((uint32_t)(a) | ((uint32_t)(b) << 16))
 
+#ifndef PROBE_AS_LIBRARY   /* writer.c reuses this file with its own LUT and main */
 enum { SEQ_JEDEC, SEQ_SFDP, SEQ_READ, SEQ_SR1, SEQ_SR2, SEQ_SR3, NSEQ };
 
 static const uint32_t k_lut[NSEQ][4] = {
@@ -119,6 +120,8 @@ int lut_is_read_only(void)
             }
     return 1;
 }
+
+#endif
 
 /* ---- mailbox layout (little-endian words) ------------------------------- */
 #define MB_MAGIC      0x00u   /* 'TXPR' */
@@ -289,6 +292,7 @@ static int rom_flexspi_init(void)
     return ST_ERR_ROMINIT;
 }
 
+#ifndef PROBE_AS_LIBRARY
 static int lut_replace_all(void)
 {
     int e = wait_idle();
@@ -421,6 +425,8 @@ void probe_main(void)
     mb_w(MB_LAST_INTR, g_last_intr);
     mb_w(MB_HDR_CRC, crc32_update(0, m, MB_HDR_CRC));
 }
+
+#endif
 
 /* ---- target-only: entry, cache clean, return to the ROM ------------------ */
 #ifndef HOST_SIM
